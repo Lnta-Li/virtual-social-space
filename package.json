@@ -3,7 +3,7 @@
     "@hatch/space-sdk": "file:/opt/hatch/skills/spaces/ts-runtime/dist/space-sdk.tgz",
     "@tanstack/react-query": "5.100.10",
     "drizzle-orm": "0.45.2",
-    "lucide-react": "^0.5.0",
+    "lucide-react": "1.95.0",
     "react": "19.2.5",
     "react-dom": "19.2.5",
     "recharts": "2.15.3",
@@ -27,5 +27,5 @@
     "typecheck": "bun x tsc --noEmit -p client/tsconfig.json && bun x tsc --noEmit -p server/tsconfig.json"
   },
   "type": "module",
-  "version": "0.2.0"
+  "version": "0.3.0"
 }

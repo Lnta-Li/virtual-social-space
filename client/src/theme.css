@@ -166,6 +166,13 @@ body {
 @keyframes wiggle { 0%,100% { transform: rotate(-3deg);} 50% { transform: rotate(3deg);} }
 .wiggle { animation: wiggle 1.6s ease-in-out infinite; }
 
+/* Voice bubble speaker arcs: faint at rest, softly pulsing outward
+   while the message plays. */
+.voice-arc { opacity: .32; }
+.voice-arc.is-playing { animation: voice-arc 1.15s ease-in-out infinite; }
+.voice-arc-2.is-playing { animation-delay: .2s; }
+@keyframes voice-arc { 0%,100% { opacity: .25; } 50% { opacity: 1; } }
+
 @keyframes lightbox-in { from { opacity: 0; } to { opacity: 1; } }
 .lightbox-in { animation: lightbox-in .18s ease both; }
 /* NOTE: no entrance animation on the lightbox <img> itself — an
@@ -180,7 +187,7 @@ body {
 .lightbox-locate-flash { animation: locate-flash 1.5s ease both; border-radius: 12px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .floaty, .wiggle, .page-in, .stamp-in, .lightbox-in, .lightbox-locate-flash, .msg-in { animation: none; }
+  .floaty, .wiggle, .page-in, .stamp-in, .lightbox-in, .lightbox-locate-flash, .msg-in, .voice-arc.is-playing { animation: none; }
 }
 
 @layer base {

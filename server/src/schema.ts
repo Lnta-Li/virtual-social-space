@@ -1,9 +1,27 @@
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const settings = sqliteTable("settings", {
   id: integer("id").primaryKey(),
   foreignFriends: integer("foreign_friends").notNull().default(0),
-  proactive: integer("proactive").notNull().default(0),
+  // Proactive-contact frequency: 0 关 / 1 克制 / 2 正常 / 3 热情.
+  // (Was a boolean toggle; migration 0015 normalizes old 0/1 to 2.)
+  proactive: integer("proactive").notNull().default(2),
+  // Last time any friend proactively messaged: global pacing for
+  // the while-open simulation, so friends don't all pile in.
+  lastProactiveAt: integer("last_proactive_at", { mode: "timestamp_ms" }),
+  // Owner cheat toggle: when on, each friend's profile page shows a
+  // manual editor for affection value + relationship type.
+  manualAffection: integer("manual_affection").notNull().default(0),
+  // Owner-only archive toggle: when on, each friend's profile page
+  // shows a 查看档案 button opening the full character dossier
+  // (settings doc, appearance anchor, sheet, photos, affection
+  // history, voice, memory, complete chat log). Default off so the
+  // social surface stays immersive; collaborators never see it.
+  showArchive: integer("show_archive").notNull().default(0),
+  // New-friend recommendations only show this gender: "" = no
+  // limit, "男" / "女" = only that gender in the card pool.
+  // Hand-created friends are not affected.
+  recommendGender: text("recommend_gender").notNull().default(""),
   nickname: text("nickname").notNull().default("我"),
   bootstrapped: integer("bootstrapped").notNull().default(0),
   lastVisitAt: integer("last_visit_at", { mode: "timestamp_ms" }),
@@ -26,6 +44,38 @@ export const characters = sqliteTable("characters", {
   profileJson: text("profile_json").notNull().default("{}"),
   memorySummary: text("memory_summary").notNull().default(""),
   stateJson: text("state_json").notNull().default("{}"),
+  // Affection （好感度） toward the user: starts at a first-impression
+  // value in 0-10 when the friend is added, grows/shrinks with chat
+  // and moments interaction, can pass 100. Null = not yet backfilled
+  // (friends created before affection existed). The change history
+  // lives in profileJson.affection_history; these columns are the
+  // queryable current state, mirrored into profileJson.affection.
+  affection: real("affection"),
+  // stranger 0-10 / acquaintance 10-50 / friend 50-100 / bestie >100
+  // derive from affection; lover is only ever confirmed in chat, ex
+  // is a former lover after a breakup, master_servant （主仆） is set
+  // manually / at creation / confirmed in chat. Lover, ex and
+  // master_servant persist across affection values until changed.
+  relationship: text("relationship", {
+    enum: ["stranger", "acquaintance", "friend", "bestie", "lover", "ex", "master_servant"],
+  }).notNull().default("stranger"),
+  // Affection hit zero: they blocked the user. Messages are refused,
+  // their moments are invisible, until a re-add request (with a
+  // message that always reaches them) is accepted.
+  blocked: integer("blocked").notNull().default(0),
+  blockedAt: integer("blocked_at", { mode: "timestamp_ms" }),
+  // Delayed reply scheduling: the friend is asleep/busy, so the
+  // answer is due later (replyAwayReason: sleeping | busy). The
+  // client checker materializes it when due. replyHandledUpTo is
+  // the last user message id already answered (or deliberately not
+  // answered), so dropped-reply races can be detected and healed.
+  replyDueAt: integer("reply_due_at", { mode: "timestamp_ms" }),
+  replyAwayReason: text("reply_away_reason"),
+  replyHandledUpTo: integer("reply_handled_up_to").notNull().default(0),
+  // A reply plan whose bubbles are still landing: its memory /
+  // affection / relationship effects commit only once delivery
+  // completes, so discarded bubbles never leak into memory.
+  pendingPlanJson: text("pending_plan_json"),
   // Reply-generation lock: one generator per character at a time, so
   // messages the user fires off in a burst are coalesced into one
   // natural reply instead of racing duplicate generations. The token
@@ -38,6 +88,19 @@ export const characters = sqliteTable("characters", {
   nextMomentAt: integer("next_moment_at", { mode: "timestamp_ms" }),
   momentLockToken: text("moment_lock_token"),
   momentLockAt: integer("moment_lock_at", { mode: "timestamp_ms" }),
+  // Proactive messages: when this friend is next due to message the
+  // user unprompted, sampled locally from relationship / affection /
+  // personality / rhythm / frequency setting. The model is only
+  // called for friends whose due time actually arrived.
+  nextProactiveAt: integer("next_proactive_at", { mode: "timestamp_ms" }),
+  // Four-panel character sheet （设定图）: front face / side profile /
+  // front full body without head / back full body with hairstyle.
+  // Internal identity reference only — never shown in the social UI,
+  // exported for the owner. Lock = generation claim.
+  sheetBlobKey: text("sheet_blob_key"),
+  sheetUrl: text("sheet_url"),
+  sheetLockToken: text("sheet_lock_token"),
+  sheetLockAt: integer("sheet_lock_at", { mode: "timestamp_ms" }),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
@@ -65,7 +128,17 @@ export const cards = sqliteTable("cards", {
 
 export const applications = sqliteTable("applications", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  // cardId 0 = a re-add request to an existing (blocking) friend,
+  // not a deck card. kind says which; message is the note the user
+  // attached, which always reaches them; affectionReset is the low
+  // starting value applied if a re-add is accepted.
   cardId: integer("card_id").notNull(),
+  kind: text("kind", { enum: ["card", "readd"] }).notNull().default("card"),
+  message: text("message").notNull().default(""),
+  affectionReset: real("affection_reset"),
+  // Claim stamp while an accepted application's profile is being
+  // generated in the background during the pending wait.
+  generatingAt: integer("generating_at", { mode: "timestamp_ms" }),
   name: text("name").notNull(),
   city: text("city").notNull(),
   photoUrl: text("photo_url"),
@@ -93,6 +166,9 @@ export const moments = sqliteTable("moments", {
   // (is_read=0) so the feed can hold them behind a "有新动态" prompt
   // instead of shoving the user's reading position around.
   source: text("source", { enum: ["initial", "catchup", "live"] }).notNull().default("initial"),
+  // Chinese translation when the moment itself is mainly in the
+  // friend's native language (native-first tier); tap to view.
+  translationZh: text("translation_zh"),
   isRead: integer("is_read").notNull().default(1),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
 });
@@ -108,6 +184,8 @@ export const comments = sqliteTable("comments", {
   // the character's reply row points back via replyToCommentId and
   // starts unread so the moments tab can badge it.
   replyToCommentId: integer("reply_to_comment_id"),
+  // Chinese translation for a native-language comment reply.
+  translationZh: text("translation_zh"),
   replyDueAt: integer("reply_due_at", { mode: "timestamp_ms" }),
   replyStatus: text("reply_status", { enum: ["none", "scheduled", "replying", "replied", "skipped"] }).notNull().default("none"),
   isRead: integer("is_read").notNull().default(1),
@@ -119,9 +197,11 @@ export const messages = sqliteTable("messages", {
   characterId: integer("character_id").notNull(),
   role: text("role", { enum: ["user", "character"] }).notNull(),
   text: text("text").notNull(),
-  // Media messages (photo/video either direction). mediaDesc is what the
-  // media shows, kept so the character remembers it in later context.
-  mediaType: text("media_type", { enum: ["image", "video"] }),
+  // Media messages (photo/video/voice either direction). mediaDesc is
+  // what the media shows (for voice: the transcript), kept so the
+  // character remembers it in later context.
+  mediaType: text("media_type", { enum: ["image", "video", "voice"] }),
+  mediaDurationSec: real("media_duration_sec"),
   mediaUrl: text("media_url"),
   mediaBlobKey: text("media_blob_key"),
   mediaPosterUrl: text("media_poster_url"),
@@ -136,6 +216,76 @@ export const messages = sqliteTable("messages", {
   // and only becomes visible as each moment arrives, so bubbles land
   // one by one instead of all at once. Null = visible immediately.
   deliverAt: integer("deliver_at", { mode: "timestamp_ms" }),
+  // Chinese translation when the bubble/caption/voice line is mainly
+  // in the friend's native language; tap to view in chat.
+  translationZh: text("translation_zh"),
+  // Sent while blocked: stored so the user sees their own bubble with
+  // the refused mark, but it never reaches the character.
+  rejected: integer("rejected").notNull().default(0),
   isRead: integer("is_read").notNull().default(1),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// Archive export upload staging: the browser packs the zip (only it
+// can read blob bytes — the server has no blob-read API), then sends
+// it in base64 chunks. The finish action reassembles the bytes into
+// space blobs and materializes the real .zip file into the owner's
+// Muse workspace via the privileged writer, so Muse sends the
+// owner the file body by path — base64 never passes through the
+// chat context. The idx=-1 row is the package manifest (JSON result
+// incl. filePath); chunk rows are retained until the 7-day expiry
+// so the workspace file can be re-materialized, then swept with the
+// blob and workspace file on the next export. Owner-only.
+export const exportChunks = sqliteTable("export_chunks", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  sessionId: text("session_id").notNull(),
+  fileName: text("file_name").notNull(),
+  totalBytes: integer("total_bytes").notNull(),
+  chunkCount: integer("chunk_count").notNull(),
+  idx: integer("idx").notNull(),
+  dataBase64: text("data_base64").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// Durable create-a-friend jobs: clicking 创造角色 first persists the
+// full draft payload here, then generation (a long inference call,
+// typically 1-3 minutes) runs as a claimable job the client drives
+// in the background. Leaving the page or closing the app loses
+// nothing: the job resumes on next open, a stale "running" claim is
+// reclaimed, failures retry and finally surface with the draft
+// intact for restore. Owner-only.
+export const creationJobs = sqliteTable("creation_jobs", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  status: text("status", { enum: ["pending", "running", "done", "failed"] })
+    .notNull().default("pending"),
+  // Human-readable progress line shown in the create dialog / banner.
+  stage: text("stage").notNull().default(""),
+  // The exact createCustomCharacter arguments (draft, affection,
+  // relationship, images…) so the job can run or be restored later.
+  payloadJson: text("payload_json").notNull(),
+  displayName: text("display_name").notNull().default(""),
+  characterId: integer("character_id"),
+  error: text("error"),
+  attempts: integer("attempts").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// Voice preview cache for the archive voice picker: one synthesized
+// sample line per (character, voice, speed), generated in the
+// background by an agent task running tts (same callback pattern as
+// chat voice) and replayed from blobs afterwards.
+export const voicePreviews = sqliteTable("voice_previews", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  cacheKey: text("cache_key").notNull(),
+  characterId: integer("character_id").notNull(),
+  voiceId: text("voice_id").notNull(),
+  speed: integer("speed").notNull(),
+  status: text("status", { enum: ["pending", "ready", "failed"] }).notNull().default("pending"),
+  blobKey: text("blob_key"),
+  url: text("url"),
+  // Single-use secret for the background synthesis callback.
+  token: text("token"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });

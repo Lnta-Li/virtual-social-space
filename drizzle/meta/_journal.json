@@ -50,6 +50,69 @@
       "when": 1797996447481,
       "tag": "0007_live_moments_scheduling",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1798002624579,
+      "tag": "0008_affection_relationship_blocking",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798002752927,
+      "tag": "0009_voice_messages",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1798003479447,
+      "tag": "0010_character_sheet",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1798006573140,
+      "tag": "0011_show_character_archive_setting",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1798008711897,
+      "tag": "0012_export_chunks_and_voice_previews",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1798009127936,
+      "tag": "0013_recommend_gender_setting",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1798010817028,
+      "tag": "0014_message_moment_comment_translations",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1798016339260,
+      "tag": "0015_proactive_message_simulation",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1798017709548,
+      "tag": "0016_creation_jobs",
+      "breakpoints": true
     }
   ]
 }
