@@ -9,6 +9,10 @@ import {
 } from "lucide-react";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
+import {
+  getSoundPrefs, installGlobalSounds, playSound, setSoundPrefs,
+  type SoundVolume,
+} from "./sound";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -156,6 +160,16 @@ const TAPE = ["washi-pink", "washi-mint", "washi-lemon", "washi-sky"] as const;
 const AVATAR_BG = ["#f4b8c8", "#b7d8b0", "#f2d98c", "#a9cbdd", "#e5c6e8", "#f6c39a"];
 
 function tape(seed: number) { return TAPE[Math.abs(seed) % TAPE.length]; }
+
+/** The app shell never scrolls as a page: <main id="app-scroll">
+    is the one scrolling region (chat swaps it for its own message
+    list), so headers/composers/nav can never be dragged around by
+    overscroll. Anything that used to scroll the window scrolls
+    this region instead. */
+function scrollAppToTop() {
+  document.getElementById("app-scroll")
+    ?.scrollTo({ top: 0, behavior: "auto" });
+}
 function timeAgo(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime();
   const m = Math.floor(diff / 60000);
@@ -355,15 +369,19 @@ function ScrollFade({ axis, className = "", innerClassName = "", ariaLabel, fade
   );
 }
 
-/** Top/bottom gradient fades for whole-page scrolling. */
-function PageScrollFades() {
+/** Top/bottom gradient fades for the shell's scrolling region. */
+function PageScrollFades({ scrollRef }: {
+  scrollRef: RefObject<HTMLElement | null>;
+}) {
   const [edges, setEdges] = useState({ top: false, bottom: false });
   const updateRef = useRef<() => void>(() => undefined);
   useEffect(() => { updateRef.current(); });
   useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
     const update = () => {
-      const max = document.documentElement.scrollHeight - window.innerHeight;
-      const y = window.scrollY;
+      const max = el.scrollHeight - el.clientHeight;
+      const y = el.scrollTop;
       setEdges((prev) => {
         const next = { top: y > 8, bottom: max > 8 && y < max - 8 };
         return prev.top === next.top && prev.bottom === next.bottom ? prev : next;
@@ -371,16 +389,16 @@ function PageScrollFades() {
     };
     updateRef.current = update;
     update();
-    window.addEventListener("scroll", update, { passive: true });
+    el.addEventListener("scroll", update, { passive: true });
     window.addEventListener("resize", update);
     const ro = new ResizeObserver(update);
-    ro.observe(document.body);
+    ro.observe(el);
     return () => {
-      window.removeEventListener("scroll", update);
+      el.removeEventListener("scroll", update);
       window.removeEventListener("resize", update);
       ro.disconnect();
     };
-  }, []);
+  }, [scrollRef]);
   return (
     <>
       <div aria-hidden className={`page-fade page-fade-top ${edges.top ? "is-visible" : ""}`} />
@@ -442,10 +460,12 @@ function LightboxProvider({ children, toast }: { children: ReactNode; toast: (ms
 
   const open = useCallback((items: LightboxItem[], index: number, onLocate?: (item: LightboxItem) => void) => {
     if (items.length === 0) return;
+    playSound("pop");
     locateRef.current = onLocate ?? null;
     setState({ items, index: Math.max(0, Math.min(items.length - 1, index)) });
   }, []);
   const close = useCallback(() => {
+    playSound("close");
     const cur = stateRef.current;
     const item = cur?.items[cur.index];
     setState(null);
@@ -458,6 +478,7 @@ function LightboxProvider({ children, toast }: { children: ReactNode; toast: (ms
   const step = useCallback((dir: 1 | -1) => {
     const cur = stateRef.current;
     if (!cur || cur.items.length === 0) return;
+    playSound("swipe");
     const nextIndex = (cur.index + dir + cur.items.length) % cur.items.length;
     setState({ ...cur, index: nextIndex });
     const item = cur.items[nextIndex];
@@ -849,7 +870,10 @@ function MomentCard({ moment, friend, onProfile, nickname, gallery, focusNonce, 
   const comment = useMutation({
     // The comment posts immediately; any reply comes later, async.
     mutationFn: (text: string) => api.commentMoment({ momentId: moment.id, text }),
-    onMutate: (text) => { setJustSent(text); setShowComments(true); },
+    onMutate: (text) => {
+      playSound("comment");
+      setJustSent(text); setShowComments(true);
+    },
     onSuccess: async () => {
       setCommentText("");
       await queryClient.invalidateQueries({ queryKey: ["home"] });
@@ -978,7 +1002,7 @@ function MomentCard({ moment, friend, onProfile, nickname, gallery, focusNonce, 
               }}
               placeholder={`跟${friend.name}说点什么…`}
               className="flex-1 min-w-0 rounded-full border-2 border-dashed border-[var(--border)] bg-[var(--paper)] px-4 py-1.5 text-sm outline-none focus:border-[var(--accent)]" />
-            <button type="submit" aria-label="发送评论" disabled={comment.isPending}
+            <button type="submit" aria-label="发送评论" data-sfx="none" disabled={comment.isPending}
               className="btn-hand bg-[var(--accent)] text-[var(--on-accent)] px-4 py-1 text-sm inline-flex items-center gap-1">
               <Send size={14} />发送
             </button>
@@ -1419,12 +1443,14 @@ function CreateFriendPage({ onClose, toast, onCreated, existing, restoreJobId, o
     if (room <= 0) { toast("参考图最多附 3 张"); return; }
     const picked = all.slice(0, room);
     if (all.length > room) toast("参考图最多附 3 张，多出的没加上");
+    let added = 0;
     for (const file of picked) {
       try {
         if (file.size > 20 * 1024 * 1024) throw new Error("图片太大了，换一张小一点的吧");
         const bitmap = await createImageBitmap(file).catch(() => null);
         if (!bitmap) throw new Error("这张图片打不开，换一张试试");
         const dataBase64 = canvasJpeg(bitmap, bitmap.width, bitmap.height, 896);
+        added++;
         setRefImages((prev) => [...prev, {
           id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
           dataBase64, preview: URL.createObjectURL(file),
@@ -1433,6 +1459,7 @@ function CreateFriendPage({ onClose, toast, onCreated, existing, restoreJobId, o
         toast(e instanceof Error ? e.message : "参考图没加上，再试一次");
       }
     }
+    if (added > 0) playSound("pop");
   };
   // Paste a photo anywhere in the AI-assist bar / progress dialog
   // and it lands as a reference image, same as the upload button.
@@ -1466,7 +1493,7 @@ function CreateFriendPage({ onClose, toast, onCreated, existing, restoreJobId, o
   const initialSnapshotRef = useRef(snapshot);
   const dirty = editing && snapshot !== initialSnapshotRef.current;
   const handleClose = () => {
-    if (dirty) setConfirmLeave(true);
+    if (dirty) { playSound("pop"); setConfirmLeave(true); }
     else onClose();
   };
 
@@ -1646,6 +1673,7 @@ function CreateFriendPage({ onClose, toast, onCreated, existing, restoreJobId, o
         { label: "正在创建角色生活照…", status: "pending" },
       ];
     setSteps(stepDefs);
+    let assistFailed = false;
     const setStep = (i: number, status: AssistStep["status"], label?: string) =>
       setSteps((prev) => prev.map((s, j) =>
         j === i ? { label: label ?? s.label, status } : s));
@@ -1707,6 +1735,7 @@ function CreateFriendPage({ onClose, toast, onCreated, existing, restoreJobId, o
             await genImage(kind, current);
             setStep(i, "done", kind === "sheet" ? "角色设定图已更新" : "角色生活照已更新");
           } catch {
+            assistFailed = true;
             setStep(i, "error", `${kind === "sheet" ? "设定图" : "生活照"}生成没成功，可稍后重试`);
           }
         }
@@ -1754,11 +1783,13 @@ function CreateFriendPage({ onClose, toast, onCreated, existing, restoreJobId, o
             await genImage(kind, current);
             setStep(i, "done", kind === "sheet" ? "角色设定图已创建" : "角色生活照已创建");
           } catch {
+            assistFailed = true;
             setStep(i, "error", `${kind === "sheet" ? "设定图" : "生活照"}生成没成功，可稍后重试`);
           }
         }
       }
     } catch (e) {
+      assistFailed = true;
       setSteps((prev) => prev.map((s) =>
         s.status === "running"
           ? { ...s, status: "error" as const, label: "这一步没成功，再试一次" }
@@ -1766,6 +1797,7 @@ function CreateFriendPage({ onClose, toast, onCreated, existing, restoreJobId, o
       toast(e instanceof Error ? e.message : "帮填没成功，再试一次");
     } finally {
       setAssisting(false);
+      if (!assistFailed) playSound("success");
     }
   };
 
@@ -1780,6 +1812,7 @@ function CreateFriendPage({ onClose, toast, onCreated, existing, restoreJobId, o
       const img: DraftImage = { url: r.url, blobKey: r.blobKey, source: "upload" };
       if (kind === "sheet") setSheet(img); else setAvatar(img);
       flashKeys([kind]);
+      playSound("success");
       toast(kind === "sheet" ? "设定图已上传" : "生活照已上传");
     } catch (e) {
       toast(e instanceof Error ? e.message : "上传没成功，再试一次");
@@ -1817,6 +1850,7 @@ function CreateFriendPage({ onClose, toast, onCreated, existing, restoreJobId, o
     onSuccess: (r) => {
       queryClient.invalidateQueries({ queryKey: ["home"] });
       if (existing) {
+        playSound("success");
         queryClient.invalidateQueries({ queryKey: ["archive", existing.characterId] });
         queryClient.invalidateQueries({ queryKey: ["chat", existing.characterId] });
         toast(`${r.name}的档案已保存，立即生效`);
@@ -1855,6 +1889,7 @@ function CreateFriendPage({ onClose, toast, onCreated, existing, restoreJobId, o
       || creationJob.characterId === null) return;
     if (creationDoneRef.current === creationJob.id) return;
     creationDoneRef.current = creationJob.id;
+    playSound("createDone");
     queryClient.invalidateQueries({ queryKey: ["home"] });
     toast(`${creationJob.name}已经加入好友列表啦`);
     void api.dismissCreationJob({ jobId: creationJob.id })
@@ -1862,6 +1897,16 @@ function CreateFriendPage({ onClose, toast, onCreated, existing, restoreJobId, o
       .finally(() => queryClient.invalidateQueries({ queryKey: ["creation-jobs"] }));
     onCreated(creationJob.characterId, creationJob.name);
   }, [creationJob]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Stayed to watch and it failed: the dialog explains, with the
+  // soft error thud (once per job).
+  const creationFailedRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!creationJob || creationJob.status !== "failed") return;
+    if (creationFailedRef.current === creationJob.id) return;
+    creationFailedRef.current = creationJob.id;
+    playSound("error");
+  }, [creationJob]);
 
   const startCreation = async () => {
     if (starting) return;
@@ -1883,6 +1928,7 @@ function CreateFriendPage({ onClose, toast, onCreated, existing, restoreJobId, o
       clearSavedCreateDraft();
       setRestoredNotice(false);
       setCreationJobId(r.jobId);
+      playSound("pop");
       setCreationDialog(true);
       setNowTick(Date.now());
       queryClient.invalidateQueries({ queryKey: ["creation-jobs"] });
@@ -2000,8 +2046,8 @@ function CreateFriendPage({ onClose, toast, onCreated, existing, restoreJobId, o
 
   return (
     <>
-    <div className="page-in pb-52 md:pb-40">
-      <div className="flex items-center gap-2 pt-4 px-1">
+    <div className="page-in pb-44 md:pb-36">
+      <div className="sticky top-0 z-30 -mx-4 px-5 pt-4 pb-2.5 bg-[var(--bg)]/90 backdrop-blur-md flex items-center gap-2">
         <button type="button" aria-label={editing ? "返回档案" : "返回添加好友"}
           onClick={handleClose}
           className="btn-hand bg-[var(--surface)] w-10 h-10 flex items-center justify-center shrink-0">
@@ -2404,10 +2450,11 @@ function CreateFriendPage({ onClose, toast, onCreated, existing, restoreJobId, o
     </div>
 
     {/* Floating assistant bar: always pinned to the viewport
-        bottom (above the mobile tab bar, riding the keyboard),
-        outside the page-in animated container so no transform
-        can turn fixed into page-bottom absolute. */}
-    <div className="fixed inset-x-0 bottom-safe-offset-20 md:bottom-0 z-50"
+        bottom safe area (secondary pages have no tab bar),
+        riding the keyboard, outside the page-in animated
+        container so no transform can turn fixed into
+        page-bottom absolute. */}
+    <div className="fixed inset-x-0 bottom-safe-offset-2 md:bottom-0 z-50"
       style={kbInset > 0 ? { bottom: kbInset } : undefined}>
       <div className="mx-auto max-w-3xl px-4 pb-3">
         <form
@@ -2681,6 +2728,7 @@ function DeckPage({ home, onClose, toast, onChat, onCreateFriend }: { home: Home
 
   const cycle = (dir: 1 | -1) => {
     if (pool.length <= 1) return;
+    playSound("swipe");
     if (dir === 1 && viewed.size >= pool.length && safeIndex === pool.length - 1) {
       toast(`${home.settings.nickname}，这一叠都翻完啦，新卡片还在路上，稍等一会儿再来翻吧`);
     }
@@ -2749,7 +2797,7 @@ function DeckPage({ home, onClose, toast, onChat, onCreateFriend }: { home: Home
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "ArrowRight") cycle(1);
       if (e.key === "ArrowLeft") cycle(-1);
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") { playSound("close"); onClose(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -2763,7 +2811,7 @@ function DeckPage({ home, onClose, toast, onChat, onCreateFriend }: { home: Home
 
   return (
     <div className="page-in">
-      <div className="flex items-center gap-2 pt-4 px-1">
+      <div className="sticky top-0 z-30 -mx-4 px-5 pt-4 pb-2.5 bg-[var(--bg)]/90 backdrop-blur-md flex items-center gap-2">
         <button type="button" aria-label="返回" onClick={onClose}
           className="btn-hand bg-[var(--surface)] w-10 h-10 flex items-center justify-center"><ChevronLeft size={20} /></button>
         <div className="flex-1 min-w-0">
@@ -2888,7 +2936,7 @@ function DeckPage({ home, onClose, toast, onChat, onCreateFriend }: { home: Home
           </div>
 
           <div className="flex items-center justify-center gap-2 mt-5">
-            <button type="button" aria-label="上一张" onClick={() => cycle(-1)}
+            <button type="button" aria-label="上一张" data-sfx="none" onClick={() => cycle(-1)}
               className="btn-hand bg-[var(--surface)] w-11 h-11 shrink-0 flex items-center justify-center"><ChevronLeft size={22} /></button>
             <button type="button"
               aria-label={current ? `不喜欢${current.name}的卡片` : "不喜欢这张卡片"}
@@ -2906,7 +2954,7 @@ function DeckPage({ home, onClose, toast, onChat, onCreateFriend }: { home: Home
               <UserPlus size={20} />
               {current && applyingIds.has(current.id) ? "申请中…" : "加为好友"}
             </button>
-            <button type="button" aria-label="下一张" onClick={() => cycle(1)}
+            <button type="button" aria-label="下一张" data-sfx="none" onClick={() => cycle(1)}
               className="btn-hand bg-[var(--surface)] w-11 h-11 shrink-0 flex items-center justify-center"><ChevronRight size={22} /></button>
           </div>
           <p className="text-center text-xs text-[var(--dim)] mt-3">
@@ -3205,6 +3253,7 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
   const submitText = (t: string, clearDraft = true) => {
     const trimmed = t.trim();
     if (!trimmed) { toast("先写点什么吧"); return; }
+    playSound("send");
     if (clearDraft) setText("");
     const pendingId = Date.now() + Math.random();
     const baseline = messages.filter((m) => m.role === "user" && m.text === trimmed).length;
@@ -3243,6 +3292,8 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
       toast("这段视频格式不支持，换一段试试");
       return;
     }
+    // The preview dialog appears with a soft pop.
+    playSound("pop");
     // Pasting a new photo into the caption box swaps the preview
     // and keeps the words already written for it.
     if (keepCaption && mediaDraft) URL.revokeObjectURL(mediaDraft.previewUrl);
@@ -3256,6 +3307,7 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
     if (!keepCaption) setMediaCaption(text);
   };
   const cancelMediaDraft = () => {
+    playSound("close");
     if (mediaDraft) URL.revokeObjectURL(mediaDraft.previewUrl);
     setMediaDraft(null);
     setMediaCaption("");
@@ -3269,6 +3321,7 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
   }, [mediaDraft]); // eslint-disable-line react-hooks/exhaustive-deps
   const confirmSendMedia = () => {
     if (!mediaDraft) return;
+    playSound("imageSend");
     const { file, previewUrl, mediaType } = mediaDraft;
     const caption = mediaCaption.trim();
     // The caption came from the composer: clear it there so the same
@@ -3317,6 +3370,7 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
   const stopRecording = (send: boolean) => {
     const rec = recorderRef.current;
     if (!rec) return;
+    playSound(send ? "voiceStop" : "voiceCancel");
     rec.cancelled = !send;
     window.clearInterval(recordTimerRef.current);
     try { rec.recognition?.stop(); } catch { /* already stopped */ }
@@ -3419,6 +3473,7 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
       } catch { /* transcription unavailable: voice still sends */ }
     }
     recorder.start();
+    playSound("voiceStart");
     setRecording(true);
     setRecordSecs(0);
     recordTimerRef.current = window.setInterval(() => {
@@ -3480,6 +3535,25 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
     }
   }, [messages.length, pendingMine.length, pendingMedia.length, friendTyping,
     messages.map((m) => m.mediaStatus).join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A new bubble landing while the user reads history above gets a
+  // quiet receive note; at the bottom they see it arrive, so the
+  // chat stays silent (the global notify covers other chats).
+  const seenCharMaxRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!chat.data) return;
+    const maxChar = messages
+      .filter((m) => m.role === "character")
+      .reduce((max, m) => Math.max(max, m.id), 0);
+    if (seenCharMaxRef.current === null) {
+      seenCharMaxRef.current = maxChar;
+      return;
+    }
+    if (maxChar > seenCharMaxRef.current) {
+      seenCharMaxRef.current = maxChar;
+      if (!nearBottomRef.current) playSound("receive");
+    }
+  }, [messages, chat.data]);
+
   const scrollToBottom = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -3527,13 +3601,13 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
   ];
 
   return (
-    // Full-height column: header pinned top, message list flexes and
-    // scrolls in the middle, composer pinned to the very bottom.
-    // On phones the bottom padding clears the fixed tab bar (76px +
-    // safe area) so the composer sits right above it; on desktop it
-    // sits flush with the viewport bottom. <main> is h-dvh in chat.
-    <div className="page-in relative flex flex-col h-full pb-safe-offset-19 md:pb-0">
-      <div className="flex items-center gap-3 pt-4 px-1 pb-3">
+    // Full-height column inside the app shell: header pinned top,
+    // message list flexes and scrolls in the middle (the only
+    // scroller on this page), composer pinned to the bottom safe
+    // area — secondary pages show no tab bar, so nothing sits
+    // between the composer and the viewport bottom.
+    <div className="page-in relative flex flex-col h-full min-h-0 pb-safe md:pb-0">
+      <div className="flex items-center gap-3 pt-4 px-1 pb-3 shrink-0">
         <button type="button" aria-label="返回" onClick={onClose}
           className="btn-hand bg-[var(--surface)] w-10 h-10 flex items-center justify-center shrink-0"><ChevronLeft size={20} /></button>
         {avatarButton(44)}
@@ -3551,9 +3625,9 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
           className="rotate-2 shrink-0" />
         <span className="sticker bg-[var(--surface2)] font-hand -rotate-2 shrink-0">{friend.age}岁</span>
       </div>
-      <div className="stitch" />
+      <div className="stitch shrink-0" />
       {(chat.data?.blocked ?? friend.blocked) && (
-        <div role="status" className="mx-1 mt-3 paper-card relative px-4 py-3 flex items-center gap-3">
+        <div role="status" className="mx-1 mt-3 paper-card relative px-4 py-3 flex items-center gap-3 shrink-0">
           <Ban size={20} className="text-[var(--stamp)] shrink-0" />
           <p className="text-sm flex-1 leading-relaxed">
             {friend.name}已将你拉黑，消息会被拒收，也看不到TA的朋友圈。
@@ -3566,7 +3640,7 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
       )}
 
       <ScrollFade axis="y" fade={false} ref={scrollRef} className="flex-1 min-h-0"
-        innerClassName="chat-scroll h-full overflow-x-hidden py-4 px-1 space-y-3">
+        innerClassName="chat-scroll h-full overflow-x-hidden overscroll-contain py-4 px-1 space-y-3">
         {chat.isPending && <p className="text-center text-sm text-[var(--dim)] font-hand">翻开和{friend.name}的聊天记录…</p>}
         {chat.error && (
           <div className="text-center">
@@ -3584,7 +3658,7 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
             </p>
             <div className="flex flex-wrap justify-center gap-2 mt-4">
               {openers.map((opener) => (
-                <button key={opener} type="button"
+                <button key={opener} type="button" data-sfx="none"
                   onClick={() => submitText(opener, false)}
                   className="btn-hand bg-[var(--surface2)] px-3.5 py-1.5 text-sm">
                   {opener}
@@ -3741,14 +3815,14 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
 
       {hasNewBelow && (
         <button type="button" onClick={scrollToBottom} aria-label="回到底部看新消息"
-          className="btn-hand absolute bottom-40 md:bottom-20 right-4 z-20 bg-[var(--surface)] px-4 py-1.5 text-sm shadow-lg">
+          className="btn-hand absolute bottom-safe-offset-24 md:bottom-20 right-4 z-20 bg-[var(--surface)] px-4 py-1.5 text-sm shadow-lg">
           有新消息 ↓
         </button>
       )}
 
       {recording && (
         <div role="status" aria-label="正在录音"
-          className={`mx-1 mb-2 paper-card px-4 py-3 flex items-center gap-3 ${recordCancel ? "opacity-70" : ""}`}>
+          className={`mx-1 mb-2 paper-card px-4 py-3 flex items-center gap-3 shrink-0 ${recordCancel ? "opacity-70" : ""}`}>
           <span className="relative flex w-3 h-3 shrink-0">
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[var(--stamp)] opacity-60" />
             <span className="relative inline-flex rounded-full w-3 h-3 bg-[var(--stamp)]" />
@@ -3793,7 +3867,7 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
           {voiceMode ? <MessageCircle size={20} /> : <Mic size={20} />}
         </button>
         {voiceMode ? (
-          <button type="button"
+          <button type="button" data-sfx="none"
             aria-label={recording ? "松开发送语音" : "按住说话"}
             className={`btn-hand flex-1 py-2.5 font-hand text-lg select-none touch-none ${recording ? "bg-[var(--stamp)] text-white" : "bg-[var(--surface)]"}`}
             onPointerDown={(e) => {
@@ -3842,7 +3916,7 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
               }}
               placeholder={`和${friend.name}聊点什么…`}
               className="flex-1 min-w-0 resize-none rounded-[22px] border-2 border-dashed border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 leading-normal outline-none focus:border-[var(--accent)] placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis" />
-            <button type="submit" aria-label="发送消息"
+            <button type="submit" aria-label="发送消息" data-sfx="none"
               className="btn-hand bg-[var(--accent)] text-[var(--on-accent)] px-5 py-2 inline-flex items-center gap-1.5 shrink-0">
               <Send size={16} />发送
             </button>
@@ -3900,7 +3974,7 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
                 className="btn-hand flex-1 bg-[var(--surface2)] py-2.5">
                 取消
               </button>
-              <button type="button" onClick={confirmSendMedia}
+              <button type="button" data-sfx="none" onClick={confirmSendMedia}
                 aria-label={mediaDraft.mediaType === "video" ? "发送视频" : "发送照片"}
                 className="btn-hand flex-[2] bg-[var(--accent)] text-[var(--on-accent)] py-2.5 inline-flex items-center justify-center gap-1.5">
                 <Send size={16} />发送
@@ -3943,6 +4017,7 @@ function AffectionEditor({ friend, toast }: { friend: Friend; toast: (m: string)
       characterId: friend.id, affection: value, relationship,
     }),
     onSuccess: (r) => {
+      playSound(r.blocked ? "rejected" : "success");
       queryClient.invalidateQueries({ queryKey: ["home"] });
       queryClient.invalidateQueries({ queryKey: ["chat", friend.id] });
       toast(r.blocked
@@ -4076,6 +4151,7 @@ function ProfilePage({ home, friend, onClose, onChat, onOpenArchive, toast }: {
   const del = useMutation({
     mutationFn: () => api.deleteFriend({ characterId: friend.id }),
     onSuccess: () => {
+      playSound("delete");
       toast(`已删除好友${friend.name}`);
       queryClient.invalidateQueries({ queryKey: ["home"] });
       onClose();
@@ -4085,7 +4161,7 @@ function ProfilePage({ home, friend, onClose, onChat, onOpenArchive, toast }: {
   const myMoments = home.moments.filter((m) => m.characterId === friend.id);
   return (
     <div className="page-in">
-      <div className="flex items-center gap-2 pt-4 px-1">
+      <div className="sticky top-0 z-30 -mx-4 px-5 pt-4 pb-2.5 bg-[var(--bg)]/90 backdrop-blur-md flex items-center gap-2">
         <button type="button" aria-label="返回" onClick={onClose}
           className="btn-hand bg-[var(--surface)] w-10 h-10 flex items-center justify-center"><ChevronLeft size={20} /></button>
         <h1 className="font-hand text-2xl">{friend.name}的主页</h1>
@@ -4499,6 +4575,7 @@ function ExportPanel({ buttonLabel, promptLabel, load, toast }: {
         sizeBytes: done.sizeBytes, expiresAt: done.expiresAt,
         missing, fileReady: !!done.filePath,
       });
+      playSound("exportDone");
       toast("打包好了，复制提示词发到 Muse 主对话框就能拿到文件");
     } catch (e) {
       if (sessionRef.current) {
@@ -4735,7 +4812,7 @@ function ArchiveSection({ id, title, icon, seed, badge, collapsible = false, def
     </>
   );
   return (
-    <section id={id} aria-label={title} className="paper-card relative mt-6 scroll-mt-24 p-5 pt-6">
+    <section id={id} aria-label={title} className="paper-card relative mt-6 scroll-mt-[7.5rem] p-5 pt-6">
       <Washi seed={seed} className="-top-2.5 left-10" rotate={-4} />
       {collapsible ? (
         <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
@@ -4865,6 +4942,7 @@ function VoiceArchiveBody({ friend, data, toast }: {
       characterId: friend.id, voiceId: selected, speed,
     }),
     onSuccess: (r) => {
+      playSound("success");
       toast(`已换成「${r.voiceName}」，之后${friend.name}的语音都用这个声音`);
       setEditing(false);
       queryClient.invalidateQueries({ queryKey: ["archive", friend.id] });
@@ -5164,7 +5242,7 @@ function ArchivePage({ friend, onClose, toast }: {
 
   return (
     <div className="page-in">
-      <div className="flex items-center gap-2 pt-4 px-1">
+      <div className="sticky top-0 z-30 -mx-4 px-5 pt-4 pb-2.5 bg-[var(--bg)]/90 backdrop-blur-md flex items-center gap-2">
         <button type="button" aria-label="返回主页" onClick={onClose}
           className="btn-hand bg-[var(--surface)] w-10 h-10 flex items-center justify-center shrink-0">
           <ChevronLeft size={20} />
@@ -5172,7 +5250,7 @@ function ArchivePage({ friend, onClose, toast }: {
         <h1 className="font-hand text-2xl flex-1 min-w-0 truncate">{friend.name}的档案</h1>
         <button type="button" disabled={!data}
           aria-label={`修改${friend.name}的档案`}
-          onClick={() => { setEditing(true); window.scrollTo({ top: 0, behavior: "auto" }); }}
+          onClick={() => { setEditing(true); scrollAppToTop(); }}
           className="btn-hand bg-[var(--accent)] text-[var(--on-accent)] px-3 py-1.5 inline-flex items-center gap-1.5 text-sm shrink-0">
           <NotebookPen size={15} />修改档案
         </button>
@@ -5222,7 +5300,7 @@ function ArchivePage({ friend, onClose, toast }: {
 
       {data && (
         <>
-          <nav aria-label="档案分区" className="sticky top-0 z-20 -mx-4 mt-3 bg-[var(--bg)]/85 px-4 py-2 backdrop-blur-md">
+          <nav aria-label="档案分区" className="sticky top-16 z-20 -mx-4 mt-3 bg-[var(--bg)]/85 px-4 py-2 backdrop-blur-md">
             <ScrollFade axis="x" dragScroll ref={tabRailRef}
               innerClassName="flex gap-2 pb-0.5" ariaLabel="档案分区标签">
               {sections.map((s) => (
@@ -5701,8 +5779,9 @@ function ArchivePage({ friend, onClose, toast }: {
 
 /* ---------------- settings ---------------- */
 
-function Toggle({ label, desc, value, onChange }: {
+function Toggle({ label, desc, value, onChange, dataSfx }: {
   label: string; desc: string; value: boolean; onChange: (v: boolean) => void;
+  dataSfx?: string;
 }) {
   return (
     <div className="flex items-center gap-3 py-3.5">
@@ -5711,6 +5790,7 @@ function Toggle({ label, desc, value, onChange }: {
         <div className="text-sm text-[var(--dim)] mt-0.5 leading-relaxed">{desc}</div>
       </div>
       <button type="button" role="switch" aria-checked={value} aria-label={label}
+        data-sfx={dataSfx}
         onClick={() => onChange(!value)}
         className="relative w-14 h-8 rounded-full border-2 shrink-0 transition-colors"
         style={{
@@ -5728,6 +5808,9 @@ function SettingsPage({ home, toast }: { home: Home; toast: (m: string) => void 
   const queryClient = useQueryClient();
   const [nickname, setNickname] = useState(home.settings.nickname);
   const [confirmReset, setConfirmReset] = useState(false);
+  // Sound is a per-device preference (localStorage), so it lives
+  // outside the owner's server settings — collaborators keep theirs.
+  const [soundPrefs, setSoundPrefsState] = useState(getSoundPrefs);
   useEffect(() => { setNickname(home.settings.nickname); }, [home.settings.nickname]);
 
   const update = useMutation({
@@ -5737,7 +5820,10 @@ function SettingsPage({ home, toast }: { home: Home; toast: (m: string) => void 
   });
   const clearArchive = useMutation({
     mutationFn: () => api.clearArchive({}),
-    onSuccess: (r) => toast(r.cleared ? `已清理 ${r.cleared} 份归档资料` : "没有待清理的归档资料"),
+    onSuccess: (r) => {
+      playSound(r.cleared ? "success" : "select");
+      toast(r.cleared ? `已清理 ${r.cleared} 份归档资料` : "没有待清理的归档资料");
+    },
     onError: () => toast("清理没成功，再试一次"),
   });
   const [exportOpen, setExportOpen] = useState(false);
@@ -5745,6 +5831,7 @@ function SettingsPage({ home, toast }: { home: Home; toast: (m: string) => void 
     mutationFn: () => api.resetAll({}),
     onSuccess: () => {
       setConfirmReset(false);
+      playSound("success");
       toast("手帐已翻到全新一页");
       queryClient.invalidateQueries({ queryKey: ["home"] });
     },
@@ -5838,6 +5925,59 @@ function SettingsPage({ home, toast }: { home: Home; toast: (m: string) => void 
       </section>
 
       <section className="paper-card relative p-5 pt-6 mt-6">
+        <Washi seed={8} className="-top-2.5 right-14" rotate={3} />
+        <h2 className="font-hand text-xl flex items-center gap-2">
+          <Volume2 size={19} className="text-[var(--accent)]" />音效
+        </h2>
+        <div className="divide-y divide-dashed divide-[var(--border)]">
+          <Toggle label="开启音效" dataSfx="none"
+            desc="点按、翻卡片、点赞、发送消息、好友通过申请，还有好友发来新消息、新动态时，都会有轻柔的手账风提示音；正在聊天时不会用通知音打扰你。"
+            value={soundPrefs.enabled}
+            onChange={(v) => {
+              if (v) {
+                setSoundPrefsState(setSoundPrefs({ enabled: true }));
+                playSound("toggleOn", { force: true, fromGesture: true });
+              } else {
+                // One last soft note, then silence.
+                playSound("toggleOff", { force: true, fromGesture: true });
+                setSoundPrefsState(setSoundPrefs({ enabled: false }));
+              }
+            }} />
+          <div className="flex items-center gap-3 py-3.5">
+            <div className="flex-1 min-w-0">
+              <div className="font-hand text-lg leading-tight">音效音量</div>
+              <div className="text-sm text-[var(--dim)] mt-0.5 leading-relaxed">
+                切换时会试听一下新消息提示音，选一个不吵的档位。
+              </div>
+            </div>
+            <select aria-label="音效音量" data-sfx="none"
+              value={soundPrefs.volume}
+              disabled={!soundPrefs.enabled}
+              onChange={(e) => {
+                const volume = Number(e.target.value) as SoundVolume;
+                setSoundPrefsState(setSoundPrefs({ volume }));
+                playSound("notify", { force: true, fromGesture: true });
+              }}
+              className="btn-hand shrink-0 bg-[var(--surface)] px-3.5 py-2 text-sm outline-none disabled:opacity-50">
+              <option value={0}>轻柔</option>
+              <option value={1}>正常</option>
+              <option value={2}>响亮</option>
+            </select>
+            <button type="button" data-sfx="none" disabled={!soundPrefs.enabled}
+              aria-label="试听音效"
+              onClick={() => {
+                playSound("notify", { force: true, fromGesture: true });
+                window.setTimeout(
+                  () => playSound("like", { force: true, fromGesture: true }), 520);
+              }}
+              className="btn-hand shrink-0 bg-[var(--surface2)] px-3.5 py-2 text-sm disabled:opacity-50">
+              试听
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section className="paper-card relative p-5 pt-6 mt-6">
         <Washi seed={7} className="-top-2.5 left-14" rotate={-3} />
         <h2 className="font-hand text-xl">数据管理</h2>
         <div className="flex flex-wrap gap-3 mt-4">
@@ -5909,9 +6049,18 @@ export function App() {
   // that chat with its message scroll position (and draft) restored.
   const [profileReturnChatId, setProfileReturnChatId] = useState<number | null>(null);
   const chatRestoreRef = useRef<{ friendId: number; scrollTop: number; draft: string } | null>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
   const [toastMsg, setToastMsg] = useState("");
   const toastTimer = useRef<number | undefined>(undefined);
+  // Global delegated UI sounds (buttons, switches, sliders…).
+  useEffect(() => installGlobalSounds(), []);
   const toast = (msg: string) => {
+    // Failure / validation toasts get the soft error thud; other
+    // toasts stay silent here because their action already sounded
+    // (click, toggle, notify watcher, completion chime…).
+    if (/没成功|没发出去|没开始|没加上|没恢复|没移走|没完成|没打开|不能为空|太大了|格式不支持|只能发送|先写|先描述|先说说|先在设置|最多|太短|不支持录音|麦克风没开|没有图片|不让直接读|翻完啦|还没打好|检查一下|再试一次|没能确认|小状况|失败|打不开|还不能|无法|不存在|上限|16-80|一次发一张|这里放一张|正在填写|还在合成|已经在创造中/.test(msg)) {
+      playSound("error");
+    }
     setToastMsg(msg);
     window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToastMsg(""), 4200);
@@ -5937,10 +6086,12 @@ export function App() {
       .catch(() => undefined);
   }, [queryClient]);
   useEffect(() => {
-    const onScroll = () => setFeedScrolled(window.scrollY > 240);
+    const el = mainRef.current;
+    if (!el) return;
+    const onScroll = () => setFeedScrolled(el.scrollTop > 240);
     onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
   }, []);
 
   const home = useQuery({
@@ -6161,6 +6312,7 @@ export function App() {
         if (r.done) {
           queryClient.invalidateQueries({ queryKey: ["home"] });
           if (!createOpenRef.current) {
+            playSound("createDone");
             toast(`${r.done.name}已经加入好友列表啦，去好友里看看TA吧`);
             void api.dismissCreationJob({ jobId: r.done.jobId })
               .catch(() => undefined)
@@ -6300,7 +6452,8 @@ export function App() {
         const lightboxOpen = !!document.querySelector('[role="dialog"][aria-modal="true"]');
         const typing = document.activeElement instanceof HTMLInputElement
           || document.activeElement instanceof HTMLTextAreaElement;
-        const atFeedTop = view.tab === "moments" && !view.overlay && window.scrollY < 140;
+        const atFeedTop = view.tab === "moments" && !view.overlay
+          && (mainRef.current?.scrollTop ?? 0) < 140;
         const who = r.fromNames[0] ?? "好友";
         if (pending.length > 0 && atFeedTop && !lightboxOpen && !typing) {
           revealNewMoments(pending.map((m) => m.id));
@@ -6362,6 +6515,67 @@ export function App() {
     return () => { cancelled = true; bgRunning.current = false; };
   }, [bootstrapped, poolCount < 20, hasPendingPhotos]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Arrival sounds, derived from home-data transitions so every
+  // path (proactive, delayed reply, live moment, comment reply,
+  // application decision, another tab) sounds exactly once. The
+  // first ready snapshot is the baseline — opening the app never
+  // replays sounds for things that arrived while away (and audio
+  // is still locked then anyway). One sound per update, by
+  // priority, so simultaneous arrivals never pile up. A new
+  // message only notifies when it is not the chat on screen.
+  const soundSnapshotRef = useRef<{
+    ready: boolean;
+    unread: Map<number, number>;
+    apps: Map<number, string>;
+    newMomentIds: Set<number>;
+    commentReplies: number;
+  } | null>(null);
+  useEffect(() => {
+    if (!data) return;
+    const snap = {
+      ready: data.bootstrapped,
+      unread: new Map(data.friends.map((f) => [f.id, f.unread])),
+      apps: new Map(data.applications.map((a) => [a.id, a.status])),
+      newMomentIds: new Set(
+        data.moments.filter((m) => m.isNew).map((m) => m.id)),
+      commentReplies: data.unreadCommentReplies,
+    };
+    const prev = soundSnapshotRef.current;
+    soundSnapshotRef.current = snap;
+    if (!prev || !prev.ready || !data.bootstrapped) return;
+    let accepted = false;
+    let rejected = false;
+    let appFailed = false;
+    for (const a of data.applications) {
+      if (prev.apps.get(a.id) !== "pending") continue;
+      if (a.status === "accepted") accepted = true;
+      else if (a.status === "rejected") rejected = true;
+      else if (a.status === "failed") appFailed = true;
+    }
+    const unreadUp = data.friends.some((f) =>
+      f.id !== viewRef.current.chatId
+      && f.unread > (prev.unread.get(f.id) ?? 0));
+    const replyUp = data.unreadCommentReplies > prev.commentReplies;
+    const momentUp = data.moments.some(
+      (m) => m.isNew && !prev.newMomentIds.has(m.id));
+    if (accepted) playSound("accepted");
+    else if (rejected) playSound("rejected");
+    else if (appFailed) playSound("error");
+    else if (unreadUp) playSound("notify");
+    else if (replyUp) playSound("reply");
+    else if (momentUp) playSound("moment");
+  }, [data]);
+
+  // First-open friends finishing generation while the user waits.
+  const prevBootstrappedRef = useRef<boolean | null>(null);
+  useEffect(() => {
+    if (!data) return;
+    if (prevBootstrappedRef.current === false && data.bootstrapped) {
+      playSound("success");
+    }
+    prevBootstrappedRef.current = data.bootstrapped;
+  }, [data]);
+
   const friendById = useMemo(() => new Map((data?.friends ?? []).map((f) => [f.id, f])), [data]);
   const pendingNewMoments = (data?.moments ?? []).filter((m) => m.isNew && !revealedIds.has(m.id));
   const visibleMoments = (data?.moments ?? []).filter((m) => !m.isNew || revealedIds.has(m.id));
@@ -6374,17 +6588,40 @@ export function App() {
   const profileFriend = profileId !== null ? friendById.get(profileId) : undefined;
   const archiveFriend = archiveId !== null ? friendById.get(archiveId) : undefined;
 
+  const inOverlay = !!(chatFriend || profileFriend || archiveFriend || deckOpen || createOpen);
+  // Scroll memory: entering a secondary page starts it at the top
+  // (chat excepted — its list positions itself), and returning to
+  // a primary page restores where the user left it. The archive
+  // additionally remembers the profile position underneath it.
+  const primaryScrollRef = useRef(0);
+  const archiveReturnScrollRef = useRef(0);
+  const enterSecondary = (scrollTop = true) => {
+    if (!inOverlay && mainRef.current) {
+      primaryScrollRef.current = mainRef.current.scrollTop;
+    }
+    if (scrollTop) requestAnimationFrame(scrollAppToTop);
+  };
+  const exitToPrimary = () => {
+    requestAnimationFrame(() => {
+      mainRef.current?.scrollTo(
+        { top: primaryScrollRef.current, behavior: "auto" });
+    });
+  };
   const openChat = (id: number) => {
+    enterSecondary(false);
     chatRestoreRef.current = null;
     setFocusMoment(null); setHighlightMoment(null);
     setProfileReturnChatId(null); setProfileId(null); setArchiveId(null); setDeckOpen(false); setChatId(id);
   };
+  const closeChat = () => { setChatId(null); exitToPrimary(); };
   const openProfile = (id: number) => {
+    enterSecondary();
     chatRestoreRef.current = null;
     setFocusMoment(null); setHighlightMoment(null);
     setProfileReturnChatId(null); setChatId(null); setArchiveId(null); setProfileId(id);
   };
   const openProfileFromChat = (id: number, scrollTop: number, draft: string) => {
+    enterSecondary();
     chatRestoreRef.current = { friendId: id, scrollTop, draft };
     setProfileReturnChatId(id); setChatId(null); setProfileId(id);
   };
@@ -6393,6 +6630,7 @@ export function App() {
       setProfileId(null); setChatId(profileReturnChatId); setProfileReturnChatId(null);
     } else {
       setProfileId(null);
+      exitToPrimary();
     }
   };
   const chatFromProfile = (id: number) => {
@@ -6400,8 +6638,29 @@ export function App() {
     setProfileReturnChatId(null); setProfileId(null); setArchiveId(null); setDeckOpen(false); setChatId(id);
   };
   const openArchive = (id: number) => {
+    archiveReturnScrollRef.current = mainRef.current?.scrollTop ?? 0;
     setArchiveId(id);
-    window.scrollTo({ top: 0, behavior: "auto" });
+    requestAnimationFrame(scrollAppToTop);
+  };
+  const closeArchive = () => {
+    setArchiveId(null);
+    requestAnimationFrame(() => {
+      mainRef.current?.scrollTo(
+        { top: archiveReturnScrollRef.current, behavior: "auto" });
+    });
+  };
+  const openDeck = () => {
+    enterSecondary();
+    setChatId(null); setProfileId(null); setArchiveId(null); setDeckOpen(true);
+  };
+  const closeDeck = () => { setDeckOpen(false); exitToPrimary(); };
+  const openCreate = () => { enterSecondary(); setCreateOpen(true); };
+  const closeCreate = () => {
+    setCreateOpen(false);
+    // Created from the deck: back to the deck's top. Otherwise
+    // back to the primary page where the user left it.
+    if (deckOpen) requestAnimationFrame(scrollAppToTop);
+    else exitToPrimary();
   };
 
   let content: ReactNode;
@@ -6448,20 +6707,20 @@ export function App() {
     );
   } else if (chatFriend) {
     content = (
-      <ChatPage friend={chatFriend} onClose={() => setChatId(null)}
+      <ChatPage friend={chatFriend} onClose={closeChat}
         onOpenProfile={(scrollTop, draft) => openProfileFromChat(chatFriend.id, scrollTop, draft)}
         restore={chatRestoreRef.current?.friendId === chatFriend.id ? chatRestoreRef.current : null}
         onRestored={() => { chatRestoreRef.current = null; }} toast={toast} />
     );
   } else if (archiveFriend) {
-    content = <ArchivePage key={archiveFriend.id} friend={archiveFriend} onClose={() => setArchiveId(null)} toast={toast} />;
+    content = <ArchivePage key={archiveFriend.id} friend={archiveFriend} onClose={closeArchive} toast={toast} />;
   } else if (profileFriend) {
     content = <ProfilePage home={{ ...data, moments: visibleMoments }} friend={profileFriend} onClose={closeProfile} onChat={chatFromProfile} onOpenArchive={openArchive} toast={toast} />;
   } else if (createOpen) {
     content = (
       <CreateFriendPage
         key={restoreJobId ?? "new"}
-        onClose={() => setCreateOpen(false)}
+        onClose={closeCreate}
         toast={toast}
         restoreJobId={restoreJobId}
         onRestoreConsumed={() => setRestoreJobId(null)}
@@ -6472,7 +6731,7 @@ export function App() {
         }} />
     );
   } else if (deckOpen) {
-    content = <DeckPage home={data} onClose={() => setDeckOpen(false)} toast={toast} onChat={openChat} onCreateFriend={() => setCreateOpen(true)} />;
+    content = <DeckPage home={data} onClose={closeDeck} toast={toast} onChat={openChat} onCreateFriend={openCreate} />;
   } else if (tab === "moments") {
     const momentGallery = visibleMoments.filter((x) => x.photoUrl).map((x) => {
       const f = friendById.get(x.characterId);
@@ -6488,7 +6747,7 @@ export function App() {
       <div className="page-in">
         <PageTitle title="朋友圈" sub="朋友们今天的生活，都贴在这页手帐上" seed={0} />
         <ScrollFade axis="x" dragScroll className="-mx-1" innerClassName="flex gap-3 pt-2 pb-2 px-1" ariaLabel="好友快捷入口">
-          <button type="button" onClick={() => setDeckOpen(true)}
+          <button type="button" onClick={openDeck}
             className="shrink-0 w-[72px] flex flex-col items-center gap-1.5">
             <span className="w-14 h-14 rounded-full border-2 border-dashed border-[var(--accent)] bg-[var(--surface)] flex items-center justify-center text-[var(--accent)] shadow-sm">
               <UserPlus size={24} />
@@ -6572,7 +6831,7 @@ export function App() {
     content = (
       <div className="page-in">
         <PageTitle title="我的好友" sub={`已经有 ${data.friends.length} 位朋友啦，数量不限，想加多少加多少`} seed={1} />
-        <button type="button" onClick={() => setDeckOpen(true)}
+        <button type="button" onClick={openDeck}
           className="btn-hand w-full bg-[var(--accent)] text-[var(--on-accent)] py-3.5 text-lg inline-flex items-center justify-center gap-2 mt-2">
           <UserPlus size={20} />添加好友 · 翻翻新卡片
         </button>
@@ -6659,7 +6918,6 @@ export function App() {
     { key: "messages", label: "消息", icon: <MessageCircle size={22} />, badge: unreadTotal },
     { key: "settings", label: "设置", icon: <SettingsIcon size={22} /> },
   ];
-  const inOverlay = !!(chatFriend || profileFriend || archiveFriend || deckOpen || createOpen);
   const goTab = (t: Tab) => {
     const revealing = t === "moments" && pendingNewMoments.length > 0;
     setTab(t); setChatId(null); setProfileId(null); setArchiveId(null); setDeckOpen(false); setCreateOpen(false);
@@ -6673,17 +6931,18 @@ export function App() {
     } else {
       // Normal entry starts at the top (newest first), not wherever
       // the previous page happened to be scrolled to.
-      window.scrollTo({ top: 0, behavior: "auto" });
+      primaryScrollRef.current = 0;
+      requestAnimationFrame(scrollAppToTop);
     }
   };
 
   return (
     <LightboxProvider toast={toast}>
-    <div className="min-h-screen">
+    <div className="h-full overflow-hidden">
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
-      <PageScrollFades />
-      <div className="mx-auto max-w-6xl md:flex md:gap-6 md:px-6">
-        <nav aria-label="主导航" className="hidden md:flex flex-col gap-2 w-44 shrink-0 pt-10 sticky top-0 h-screen">
+      {!chatFriend && <PageScrollFades scrollRef={mainRef} />}
+      <div className="mx-auto max-w-6xl h-full md:flex md:gap-6 md:px-6">
+        <nav aria-label="主导航" className="hidden md:flex flex-col gap-2 w-44 shrink-0 pt-10 h-full overflow-y-auto overscroll-contain">
           <div className="font-hand text-2xl px-3 rotate-[-1deg]">虚拟社交空间</div>
           <div className="text-xs text-[var(--dim)] px-3 mb-4">一本活着的手帐 ✿</div>
           {tabs.map((t) => (
@@ -6695,20 +6954,29 @@ export function App() {
               {!!t.badge && <span className="ml-auto min-w-5 h-5 px-1 rounded-full bg-[var(--stamp)] text-white text-[11px] flex items-center justify-center font-bold">{t.badge}</span>}
             </button>
           ))}
-          <button type="button" onClick={() => { setChatId(null); setProfileId(null); setArchiveId(null); setDeckOpen(true); }}
+          <button type="button" onClick={openDeck}
             className="btn-hand flex items-center gap-2.5 px-4 py-2.5 bg-[var(--mustard)] text-[#4a3808] mt-2">
             <UserPlus size={22} /><span>添加好友</span>
           </button>
         </nav>
 
-        {/* Chat is a full-viewport column (composer pinned to the
-            bottom), so it gets exactly h-dvh and no page padding;
-            other pages keep bottom padding to clear the tab bar. */}
-        <main className={`flex-1 min-w-0 px-4 max-w-3xl mx-auto w-full ${chatFriend ? "h-dvh" : "pb-28 md:pb-12"}`}>
+        {/* The one scrolling region. Chat locks it (its message
+            list scrolls instead, header/composer pinned); primary
+            pages keep bottom padding to clear the tab bar, while
+            secondary pages have no tab bar to clear. */}
+        <main id="app-scroll" ref={mainRef}
+          className={`flex-1 min-w-0 px-4 max-w-3xl mx-auto w-full h-full min-h-0 ${
+            chatFriend
+              ? "overflow-hidden"
+              : `overflow-y-auto overscroll-contain ${inOverlay ? "pb-10 md:pb-12" : "pb-28 md:pb-12"}`}`}>
           {content}
         </main>
       </div>
 
+      {/* Bottom tab bar: primary pages only. Secondary pages
+          (chat, profile, archive, deck, create/edit) get the full
+          height and their own back button. */}
+      {!inOverlay && (
       <nav aria-label="主导航" className="md:hidden fixed bottom-0 inset-x-0 z-40 pb-safe">
         <div className="mx-3 mb-2 paper-card !rounded-full px-2 py-1.5 flex justify-around shadow-lg">
           {tabs.map((t) => (
@@ -6722,9 +6990,10 @@ export function App() {
           ))}
         </div>
       </nav>
+      )}
 
       {pendingNewMoments.length > 0 && (inOverlay || tab !== "moments" || feedScrolled) && (
-        <div className="fixed left-1/2 -translate-x-1/2 bottom-36 md:bottom-20 z-40 max-w-[92vw]">
+        <div className={`fixed left-1/2 -translate-x-1/2 z-40 max-w-[92vw] ${inOverlay ? "bottom-safe-offset-24 md:bottom-20" : "bottom-36 md:bottom-20"}`}>
           <button type="button"
             aria-label={`查看${pendingNewMoments.length}条新动态`}
             onClick={() => goTab("moments")}
@@ -6739,7 +7008,7 @@ export function App() {
       )}
 
       {!createOpen && activeCreationJob && (
-        <div className="fixed left-1/2 -translate-x-1/2 bottom-36 md:bottom-20 z-40 max-w-[92vw]">
+        <div className={`fixed left-1/2 -translate-x-1/2 z-40 max-w-[92vw] ${inOverlay ? "bottom-safe-offset-24 md:bottom-20" : "bottom-36 md:bottom-20"}`}>
           <div role="status"
             className="btn-hand bg-[var(--surface)] px-5 py-2.5 font-hand text-[15px] shadow-xl inline-flex items-center gap-2 -rotate-1">
             <span className="flex gap-1 shrink-0" aria-hidden>
@@ -6755,7 +7024,7 @@ export function App() {
       )}
 
       {!createOpen && !activeCreationJob && failedCreationJob && (
-        <div className="fixed left-1/2 -translate-x-1/2 bottom-36 md:bottom-20 z-40 max-w-[94vw]">
+        <div className={`fixed left-1/2 -translate-x-1/2 z-40 max-w-[94vw] ${inOverlay ? "bottom-safe-offset-24 md:bottom-20" : "bottom-36 md:bottom-20"}`}>
           <div role="alert"
             className="paper-card px-4 py-2.5 shadow-xl flex items-center gap-2 -rotate-1">
             <span className="font-hand text-[15px] truncate">
@@ -6774,7 +7043,7 @@ export function App() {
               onClick={() => {
                 setRestoreJobId(failedCreationJob.id);
                 setChatId(null); setProfileId(null); setArchiveId(null);
-                setDeckOpen(false); setCreateOpen(true);
+                setDeckOpen(false); openCreate();
               }}
               className="btn-hand shrink-0 bg-[var(--surface2)] px-3 py-1 text-sm">
               恢复档案

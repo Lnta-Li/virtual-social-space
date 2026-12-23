@@ -59,6 +59,22 @@
   }
 }
 
+/* App shell: the page itself never scrolls or rubber-bands.
+   <main id="app-scroll"> (or the chat message list) is the only
+   scroller, so fixed headers, composers and the tab bar can
+   never be dragged along by overscroll. */
+html, body {
+  height: 100%;
+  overscroll-behavior: none;
+}
+body {
+  overflow: hidden;
+}
+.hatch-space-root {
+  height: 100dvh;
+  overflow: hidden;
+}
+
 body {
   background:
     radial-gradient(circle, color-mix(in srgb, var(--dim) 26%, transparent) 1.1px, transparent 1.2px) 0 0 / 22px 22px,
