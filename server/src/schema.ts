@@ -23,6 +23,12 @@ export const settings = sqliteTable("settings", {
   // limit, "男" / "女" = only that gender in the card pool.
   // Hand-created friends are not affected.
   recommendGender: text("recommend_gender").notNull().default(""),
+  // New-friend batch size: how many cards one deck batch holds
+  // (the add-friend stack refills toward this many ready cards).
+  // Owner-adjustable 1-30, default 10. Cards already generated
+  // beyond a lowered batch stay as reserve and slide into the
+  // deck as cards are consumed, so nothing generated is wasted.
+  friendBatchSize: integer("friend_batch_size").notNull().default(10),
   nickname: text("nickname").notNull().default("我"),
   // First-open friend generation state machine: 0 = not yet
   // generated, 2 = generation claimed/in flight (lastVisitAt is the

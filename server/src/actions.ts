@@ -1,5 +1,5 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or } from "drizzle-orm";
 import { exportFileContracts } from "@space/privileged";
 import * as schema from "./schema";
 
@@ -944,19 +944,26 @@ async function insertCharacter(ctx: Ctx, seed: Seed, p: ProfileGen, avatarUrl: s
 // (240s timeout) plus a few inserts, so 10 minutes is well clear.
 const BOOTSTRAP_CLAIM_STALE_MS = 600_000;
 
+/** New-friend batch size, clamped to the owner's 1-30 range. */
+function friendBatchSizeOf(s: { friendBatchSize: number }): number {
+  if (!Number.isFinite(s.friendBatchSize)) return 10;
+  return Math.max(1, Math.min(30, Math.round(s.friendBatchSize)));
+}
+
 async function getSettings(ctx: Ctx) {
   const db = ctx.db<typeof schema>();
   const rows = await db.select().from(schema.settings).where(eq(schema.settings.id, 1));
   if (rows[0]) return rows[0];
   // First-open defaults (existing saved settings are never touched):
   // foreign friends on, recommend gender unlimited, proactive 正常，
-  // manual affection/relationship off, character archive shown.
+  // manual affection/relationship off, character archive shown,
+  // new-friend batch 10 cards.
   // onConflictDoNothing: concurrent first opens race to insert the
   // singleton row; the loser re-reads the winner's row instead of
   // failing the whole request.
   const [row] = await db.insert(schema.settings).values({
     id: 1, foreignFriends: 1, proactive: 2, recommendGender: "",
-    manualAffection: 0, showArchive: 1,
+    manualAffection: 0, showArchive: 1, friendBatchSize: 10,
   }).onConflictDoNothing().returning();
   if (row) return row;
   const [existing] = await db.select().from(schema.settings)
@@ -1032,17 +1039,15 @@ async function archiveCard(ctx: Ctx, cardId: number) {
 }
 
 /** A preparing card whose photo already landed (e.g. a crash between
-    generation and promotion) joins the pool now. */
+    generation and promotion) joins the pool now. One bulk update:
+    this runs on every getHome, so it must stay a single query. */
 async function promoteReadyCards(ctx: Ctx) {
   const db = ctx.db<typeof schema>();
-  const preparing = await db.select().from(schema.cards)
-    .where(eq(schema.cards.status, "preparing"));
-  for (const card of preparing) {
-    if (card.photoUrl) {
-      await db.update(schema.cards).set({ status: "pool" })
-        .where(eq(schema.cards.id, card.id));
-    }
-  }
+  await db.update(schema.cards).set({ status: "pool" })
+    .where(and(
+      eq(schema.cards.status, "preparing"),
+      isNotNull(schema.cards.photoUrl),
+    ));
 }
 
 /* ---------------- voice profiles （固定音色） ----------------
@@ -1763,14 +1768,30 @@ async function momentViews(ctx: Ctx, rows: Array<typeof schema.moments.$inferSel
   }));
 }
 
-async function friendViews(ctx: Ctx, manualAffection = false) {
+async function friendViews(
+  ctx: Ctx, manualAffection = false, knownHidden?: Set<number>,
+) {
   const db = ctx.db<typeof schema>();
-  const allChars = await db.select().from(schema.characters).orderBy(asc(schema.characters.id));
+  // Parallel + light columns: this runs inside every getHome, and
+  // full moment/message rows (media descriptions, prompts, blobs)
+  // made each refetch drag the whole history through the wire.
+  const [allChars, hidden, allMoments, allMessages] = await Promise.all([
+    db.select().from(schema.characters).orderBy(asc(schema.characters.id)),
+    knownHidden ?? hiddenCharacterIds(ctx),
+    db.select({
+      id: schema.moments.id, characterId: schema.moments.characterId,
+      text: schema.moments.text, isRead: schema.moments.isRead,
+      createdAt: schema.moments.createdAt,
+    }).from(schema.moments).orderBy(desc(schema.moments.createdAt)),
+    db.select({
+      id: schema.messages.id, characterId: schema.messages.characterId,
+      role: schema.messages.role, text: schema.messages.text,
+      mediaType: schema.messages.mediaType, isRead: schema.messages.isRead,
+      deliverAt: schema.messages.deliverAt, createdAt: schema.messages.createdAt,
+    }).from(schema.messages).orderBy(desc(schema.messages.id)),
+  ]);
   await ensureAffection(ctx, allChars);
-  const hidden = await hiddenCharacterIds(ctx);
   const chars = allChars.filter((c) => !hidden.has(c.id));
-  const allMoments = await db.select().from(schema.moments).orderBy(desc(schema.moments.createdAt));
-  const allMessages = await db.select().from(schema.messages).orderBy(desc(schema.messages.id));
   const nowMs = Date.now();
   return chars.map((c) => {
     // An unrevealed live moment must not leak into the friend list
@@ -4654,6 +4675,8 @@ export const Actions = {
         showArchive: z.boolean(),
         // "" = recommend any gender, "男"/"女" = only that gender.
         recommendGender: z.string(),
+        // Cards per new-friend batch (1-30, default 10).
+        friendBatchSize: z.number(),
       }),
       friends: z.array(friendShape),
       moments: z.array(momentShape),
@@ -4665,38 +4688,60 @@ export const Actions = {
       sheetsMissing: z.number(),
     }),
     async handler(ctx) {
-      await resolveAndCleanup(ctx);
-      await promoteReadyCards(ctx);
+      // getHome is the app's one big read and used to run ~15
+      // queries strictly in series; with every mutation refetching
+      // it, that serial chain was the ~1s button lag. Independent
+      // reads now run in parallel and select only needed columns.
+      await Promise.all([resolveAndCleanup(ctx), promoteReadyCards(ctx)]);
       const db = ctx.db<typeof schema>();
-      const s = await getSettings(ctx);
+      const [s, chars, hidden, momentRowsRaw, apps, poolRows, preparingRows, unreadRows] =
+        await Promise.all([
+          getSettings(ctx),
+          db.select({
+            id: schema.characters.id, blocked: schema.characters.blocked,
+            sheetBlobKey: schema.characters.sheetBlobKey,
+          }).from(schema.characters),
+          hiddenCharacterIds(ctx),
+          db.select().from(schema.moments)
+            .orderBy(desc(schema.moments.createdAt)).limit(120),
+          db.select().from(schema.applications)
+            .orderBy(desc(schema.applications.id)).limit(30),
+          db.select().from(schema.cards)
+            .where(eq(schema.cards.status, "pool")).orderBy(asc(schema.cards.id)),
+          db.select({ gender: schema.cards.gender }).from(schema.cards)
+            .where(eq(schema.cards.status, "preparing")),
+          db.select({ momentId: schema.comments.momentId }).from(schema.comments)
+            .where(and(eq(schema.comments.author, "character"), eq(schema.comments.isRead, 0))),
+        ]);
       // Blocked friends' moments are invisible; still-pending
       // friends do not exist yet as far as the user knows.
-      const chars = await db.select().from(schema.characters);
-      const hidden = await hiddenCharacterIds(ctx);
       const invisible = new Set([
         ...chars.filter((c) => c.blocked === 1).map((c) => c.id),
         ...hidden,
       ]);
-      const momentRows = (await db.select().from(schema.moments)
-        .orderBy(desc(schema.moments.createdAt)).limit(120))
+      const momentRows = momentRowsRaw
         .filter((m) => !invisible.has(m.characterId)).slice(0, 80);
-      const apps = await db.select().from(schema.applications)
-        .orderBy(desc(schema.applications.id)).limit(30);
       // Gender-limited recommendations: non-matching cards never
       // show (they are archived on setting change / refill).
       const genderOk = (g: string) =>
         !s.recommendGender || g === s.recommendGender;
-      const pool = (await db.select().from(schema.cards)
-        .where(eq(schema.cards.status, "pool")).orderBy(asc(schema.cards.id)))
-        .filter((c) => genderOk(c.gender));
-      const preparing = (await db.select().from(schema.cards)
-        .where(eq(schema.cards.status, "preparing")))
+      const batchSize = friendBatchSizeOf(s);
+      // One batch is what the deck shows. Ready cards beyond the
+      // batch (e.g. after the owner lowers it) stay as reserve and
+      // slide in as cards are consumed — never discarded.
+      const pool = poolRows
+        .filter((c) => genderOk(c.gender))
+        .slice(0, batchSize);
+      const preparing = preparingRows
         .filter((c) => genderOk(c.gender));
       const visibleMomentIds = new Set(momentRows.map((m) => m.id));
-      const unreadReplies = (await db.select().from(schema.comments)
-        .where(and(eq(schema.comments.author, "character"), eq(schema.comments.isRead, 0))))
+      const unreadReplies = unreadRows
         .filter((c) => visibleMomentIds.has(c.momentId));
       const isOwner = ctx.viewer?.isOwner === true;
+      const [friends, moments] = await Promise.all([
+        friendViews(ctx, s.manualAffection === 1, hidden),
+        momentViews(ctx, momentRows),
+      ]);
       return {
         bootstrapped: s.bootstrapped === 1,
         isOwner,
@@ -4705,9 +4750,10 @@ export const Actions = {
           nickname: s.nickname, manualAffection: s.manualAffection === 1,
           showArchive: isOwner && s.showArchive === 1,
           recommendGender: s.recommendGender,
+          friendBatchSize: friendBatchSizeOf(s),
         },
-        friends: await friendViews(ctx, s.manualAffection === 1),
-        moments: await momentViews(ctx, momentRows),
+        friends,
+        moments,
         applications: apps.map((a) => ({
           id: a.id, name: a.name, city: a.city, photoUrl: a.photoUrl, status: a.status,
           characterId: a.characterId, error: a.error,
@@ -4736,7 +4782,7 @@ export const Actions = {
           };
         }),
         poolPhotoReady: pool.filter((c) => c.photoUrl).length,
-        poolPreparing: preparing.length,
+        poolPreparing: Math.min(preparing.length, Math.max(0, batchSize - pool.length)),
         unreadCommentReplies: unreadReplies.length,
         sheetsMissing: chars.filter((c) => !c.sheetBlobKey && !hidden.has(c.id)).length,
       };
@@ -4848,9 +4894,9 @@ export const Actions = {
   }),
 
   refillPool: defineAction({
-    description: "在后台把待选好友卡片补向 20 张：新卡先进入准备中，资料与生活照全部齐全后才加入卡片池。",
+    description: "在后台把待选好友卡片补向设置的新好友批次数量（默认 10 张，1-30 可调）：新卡先进入准备中，资料与生活照全部齐全后才加入卡片池。",
     request: z.object({}),
-    response: z.object({ poolCount: z.number(), preparingCount: z.number(), added: z.number() }),
+    response: z.object({ poolCount: z.number(), preparingCount: z.number(), added: z.number(), targetCount: z.number() }),
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
       const s = await getSettings(ctx);
@@ -4864,9 +4910,12 @@ export const Actions = {
       }
       const pool = await db.select().from(schema.cards).where(eq(schema.cards.status, "pool"));
       const preparing = await db.select().from(schema.cards).where(eq(schema.cards.status, "preparing"));
+      const target = friendBatchSizeOf(s);
       const total = pool.length + preparing.length;
-      if (total >= 20) return { poolCount: pool.length, preparingCount: preparing.length, added: 0 };
-      const batch = Math.min(5, 20 - total);
+      // Reserve cards beyond a lowered batch count toward the
+      // target, so nothing new generates until the reserve drains.
+      if (total >= target) return { poolCount: Math.min(pool.length, target), preparingCount: preparing.length, added: 0, targetCount: target };
+      const batch = Math.min(5, target - total);
       const friends = await db.select().from(schema.characters);
       const archived = await db.select().from(schema.cards).where(eq(schema.cards.status, "archived"));
       const avoid = new Set<string>([
@@ -4922,7 +4971,7 @@ ${seeds.map(seedText).join("\n")}
         added++;
       }
       ctx.invalidateQueries();
-      return { poolCount: pool.length, preparingCount: preparing.length + added, added };
+      return { poolCount: Math.min(pool.length, target), preparingCount: preparing.length + added, added, targetCount: target };
     },
   }),
 
@@ -5014,9 +5063,11 @@ ${seeds.map(seedText).join("\n")}
       const pool = await db.select().from(schema.cards).where(eq(schema.cards.status, "pool"));
       const preparing = await db.select().from(schema.cards).where(eq(schema.cards.status, "preparing"));
       ctx.invalidateQueries();
-      // The client's idle loop sees poolCount < 20 and replenishes in
-      // the background; the new card only joins once complete.
-      return { ok: true, poolCount: pool.length, preparingCount: preparing.length };
+      // The client's idle loop sees the visible pool below the
+      // batch size and replenishes in the background; a reserve
+      // card (or a newly completed one) slides in meanwhile.
+      const s = await getSettings(ctx);
+      return { ok: true, poolCount: Math.min(pool.length, friendBatchSizeOf(s)), preparingCount: preparing.length };
     },
   }),
 
@@ -6272,13 +6323,14 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
   }),
 
   updateSettings: defineAction({
-    description: "更新设置：国外好友开关、好友主动联系频率（0关/1克制/2正常/3热情）、手动调整好感度/关系开关、展示角色档案开关、新好友仅推荐性别（不限/男性/女性）、我的昵称。",
+    description: "更新设置：国外好友开关、好友主动联系频率（0关/1克制/2正常/3热情）、手动调整好感度/关系开关、展示角色档案开关、新好友仅推荐性别（不限/男性/女性）、新好友批次数量（1-30，默认10）、我的昵称。",
     request: z.object({
       foreignFriends: z.boolean().optional(),
       proactive: z.number().int().min(0).max(3).optional(),
       manualAffection: z.boolean().optional(),
       showArchive: z.boolean().optional(),
       recommendGender: z.enum(["", "男", "女"]).optional(),
+      friendBatchSize: z.number().int().min(1).max(30).optional(),
       nickname: z.string().trim().min(1).max(20).optional(),
     }),
     response: z.object({ ok: z.boolean() }),
@@ -6292,21 +6344,23 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
       if (args.manualAffection !== undefined) patch.manualAffection = args.manualAffection ? 1 : 0;
       if (args.showArchive !== undefined) patch.showArchive = args.showArchive ? 1 : 0;
       if (args.recommendGender !== undefined) patch.recommendGender = args.recommendGender;
+      // Lowering the batch never discards generated cards: the
+      // excess becomes reserve and slides into the deck later.
+      if (args.friendBatchSize !== undefined) patch.friendBatchSize = args.friendBatchSize;
       if (args.nickname !== undefined) patch.nickname = args.nickname;
       await db.update(schema.settings).set(patch).where(eq(schema.settings.id, 1));
+      // Bulk-archive non-matching cards in one update each (the
+      // per-card loop made these toggles wait on N serial writes).
+      const archiveWhere = (extra: ReturnType<typeof ne>) =>
+        db.update(schema.cards)
+          .set({ status: "archived", purgeAt: new Date(Date.now() + 7 * 24 * 3600_000) })
+          .where(and(
+            inArray(schema.cards.status, ["pool", "preparing"]), extra));
       if (args.foreignFriends === false) {
-        const pool = await db.select().from(schema.cards)
-          .where(inArray(schema.cards.status, ["pool", "preparing"]));
-        for (const card of pool.filter((c) => c.country !== "中国")) {
-          await archiveCard(ctx, card.id);
-        }
+        await archiveWhere(ne(schema.cards.country, "中国"));
       }
       if (args.recommendGender) {
-        const pool = await db.select().from(schema.cards)
-          .where(inArray(schema.cards.status, ["pool", "preparing"]));
-        for (const card of pool.filter((c) => c.gender !== args.recommendGender)) {
-          await archiveCard(ctx, card.id);
-        }
+        await archiveWhere(ne(schema.cards.gender, args.recommendGender));
       }
       ctx.invalidateQueries();
       return { ok: true };
@@ -8429,6 +8483,7 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
         .set({
           bootstrapped: 0, lastVisitAt: null, proactive: 2, lastProactiveAt: null,
           foreignFriends: 1, recommendGender: "", manualAffection: 0, showArchive: 1,
+          friendBatchSize: 10,
         })
         .where(eq(schema.settings.id, 1));
       ctx.invalidateQueries();

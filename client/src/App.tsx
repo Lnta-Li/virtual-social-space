@@ -1,10 +1,10 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, bytesToBase64, fileToBase64, setFailureNoticeText } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import {
   Archive, Ban, BookHeart, Bookmark, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clapperboard, ClipboardPaste, Coffee, Copy, Crown, Download, Eraser, ExternalLink, FileText, Heart,
-  ImagePlus, Images, Languages, MapPin, MessageCircle, Mic, NotebookPen, Package, Pause, Play, RotateCcw, ScanFace, Search, Send, Settings as SettingsIcon,
+  ImagePlus, Images, Languages, MapPin, MessageCircle, Mic, Minus, NotebookPen, Plus, Package, Pause, Play, RotateCcw, ScanFace, Search, Send, Settings as SettingsIcon,
   Sparkles, Stamp, ThumbsDown, Trash2, User, UserPlus, Users, Volume2, Wand2, X, ZoomIn, ZoomOut
 } from "lucide-react";
 import type { Actions } from "../../server/src/actions";
@@ -796,7 +796,11 @@ function ZoomBadge() {
 
 /* ---------------- moment card ---------------- */
 
-function MomentCard({ moment, friend, onProfile, nickname, gallery, focusNonce, highlightNonce, onFocusConsumed, onHighlightConsumed, toast }: {
+// Memoized: the feed holds up to 80 cards, and local App state
+// (toast, tab-bar auto-hide, scroll flags) must not re-render all
+// of them on every tap or scroll-direction change. Callers keep
+// onProfile/toast/gallery identities stable for this to bite.
+const MomentCard = memo(function MomentCard({ moment, friend, onProfile, nickname, gallery, focusNonce, highlightNonce, onFocusConsumed, onHighlightConsumed, toast }: {
   moment: Moment; friend: Friend | undefined; onProfile: (id: number) => void; nickname: string;
   gallery?: LightboxItem[];
   /** Bump to scroll to this moment, open its comments and mark replies read. */
@@ -817,8 +821,25 @@ function MomentCard({ moment, friend, onProfile, nickname, gallery, focusNonce, 
   const articleRef = useRef<HTMLElement>(null);
   const markRead = useMutation({
     mutationFn: () => api.markCommentRepliesRead({ momentId: moment.id }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["home"] }),
-    onError: () => undefined,
+    // Optimistic: badges clear the instant replies are seen; the
+    // server write syncs behind it. No full home refetch — the
+    // local patch is exactly what the server would return.
+    onMutate: () => {
+      const cleared = moment.unreadReplies;
+      if (cleared > 0) {
+        queryClient.setQueryData<Home>(["home"], (prev) => prev && ({
+          ...prev,
+          unreadCommentReplies: Math.max(0, prev.unreadCommentReplies - cleared),
+          moments: prev.moments.map((m) => m.id === moment.id
+            ? {
+              ...m, unreadReplies: 0,
+              comments: m.comments.map((c) => ({ ...c, isRead: true })),
+            }
+            : m),
+        }));
+      }
+    },
+    onError: () => queryClient.invalidateQueries({ queryKey: ["home"] }),
   });
   const viewReplies = () => {
     setShowComments(true);
@@ -862,24 +883,65 @@ function MomentCard({ moment, friend, onProfile, nickname, gallery, focusNonce, 
     }
     onHighlightConsumed?.();
   }, [highlightNonce]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Like toggles optimistically in the home cache — heart and count
+  // flip on the tap itself, the server confirms behind it, and the
+  // response reconciles the exact count. No full home refetch per
+  // tap (that round trip was the ~1s button lag). A sequence guard
+  // keeps a rapid double-tap's earlier response from flipping the
+  // heart back over the newer optimistic state.
+  const likeSeqRef = useRef(0);
   const like = useMutation({
     mutationFn: () => api.toggleLike({ momentId: moment.id }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["home"] }),
-    onError: () => toast("点赞没成功，再试一次"),
+    onMutate: () => {
+      const seq = ++likeSeqRef.current;
+      const prev = queryClient.getQueryData<Home>(["home"]);
+      if (prev) {
+        queryClient.setQueryData<Home>(["home"], {
+          ...prev,
+          moments: prev.moments.map((m) => m.id === moment.id
+            ? {
+              ...m,
+              userLiked: !m.userLiked,
+              likeCount: Math.max(0, m.likeCount + (m.userLiked ? -1 : 1)),
+            }
+            : m),
+        });
+      }
+      return { prev, seq };
+    },
+    onSuccess: (r, _vars, ctx) => {
+      if (!ctx || ctx.seq !== likeSeqRef.current) return;
+      queryClient.setQueryData<Home>(["home"], (prev) => prev && ({
+        ...prev,
+        moments: prev.moments.map((m) => m.id === moment.id
+          ? { ...m, userLiked: r.userLiked, likeCount: r.likeCount }
+          : m),
+      }));
+    },
+    onError: (_e, _vars, ctx) => {
+      if (ctx?.prev && ctx.seq === likeSeqRef.current) {
+        queryClient.setQueryData<Home>(["home"], ctx.prev);
+      }
+      toast("点赞没成功，再试一次");
+    },
   });
   const comment = useMutation({
     // The comment posts immediately; any reply comes later, async.
     mutationFn: (text: string) => api.commentMoment({ momentId: moment.id, text }),
     onMutate: (text) => {
       playSound("comment");
-      setJustSent(text); setShowComments(true);
+      // Bubble appears and the input clears on the tap; the home
+      // refetch that brings the persisted comment runs behind it.
+      setJustSent(text); setShowComments(true); setCommentText("");
     },
-    onSuccess: async () => {
-      setCommentText("");
-      await queryClient.invalidateQueries({ queryKey: ["home"] });
-      setJustSent(null);
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["home"] })
+        .then(() => setJustSent(null));
     },
-    onError: () => { setJustSent(null); toast("评论没发出去，内容还在输入框里"); },
+    onError: (_e, text) => {
+      setJustSent(null); setCommentText(text);
+      toast("评论没发出去，内容还在输入框里");
+    },
   });
   if (!friend) return null;
   const tilt = moment.id % 2 === 0 ? "-rotate-[0.4deg]" : "rotate-[0.4deg]";
@@ -943,7 +1005,7 @@ function MomentCard({ moment, friend, onProfile, nickname, gallery, focusNonce, 
 
       <div className="stitch mt-4 pt-3 flex items-center gap-2">
         <button type="button" aria-label={moment.userLiked ? "取消点赞" : "点赞"}
-          onClick={() => like.mutate()} disabled={like.isPending}
+          onClick={() => like.mutate()}
           className={`btn-hand inline-flex items-center gap-1.5 px-3.5 py-1 text-sm ${moment.userLiked ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface2)]"}`}>
           <Heart size={15} fill={moment.userLiked ? "currentColor" : "none"} />
           {moment.likeCount > 0 ? moment.likeCount : "赞"}
@@ -1002,7 +1064,7 @@ function MomentCard({ moment, friend, onProfile, nickname, gallery, focusNonce, 
               }}
               placeholder={`跟${friend.name}说点什么…`}
               className="flex-1 min-w-0 rounded-full border-2 border-dashed border-[var(--border)] bg-[var(--paper)] px-4 py-1.5 text-sm outline-none focus:border-[var(--accent)]" />
-            <button type="submit" aria-label="发送评论" data-sfx="none" disabled={comment.isPending}
+            <button type="submit" aria-label="发送评论" data-sfx="none"
               className="btn-hand bg-[var(--accent)] text-[var(--on-accent)] px-4 py-1 text-sm inline-flex items-center gap-1">
               <Send size={14} />发送
             </button>
@@ -1011,7 +1073,7 @@ function MomentCard({ moment, friend, onProfile, nickname, gallery, focusNonce, 
       )}
     </article>
   );
-}
+});
 
 /* ---------------- moments masonry feed ---------------- */
 
@@ -2735,17 +2797,56 @@ function DeckPage({ home, onClose, toast, onChat, onCreateFriend }: { home: Home
     setIndex((i) => i + dir);
   };
 
+  // Apply / dislike act on the tap itself: the card leaves the
+  // stack immediately (next card slides in) and the toast lands
+  // with it, while the server write + pool refill sync behind.
+  // Waiting for the mutation and a full home refetch before the
+  // card moved was the ~1s lag. Failure rolls the card back into
+  // its slot. Index stays put, so the next card takes this slot.
+  const removeCardOptimistic = (cardId: number) => {
+    const prev = queryClient.getQueryData<Home>(["home"]);
+    const at = prev?.pool.findIndex((c) => c.id === cardId) ?? -1;
+    const card = at >= 0 ? prev?.pool[at] : undefined;
+    if (prev && card) {
+      queryClient.setQueryData<Home>(["home"], {
+        ...prev,
+        pool: prev.pool.filter((c) => c.id !== cardId),
+        poolPhotoReady: Math.max(0,
+          prev.poolPhotoReady - (card.photoUrl ? 1 : 0)),
+        // A replacement is on its way; say so if the stack empties.
+        poolPreparing: Math.min(prev.settings.friendBatchSize,
+          prev.poolPreparing + 1),
+      });
+    }
+    return { prev, card, at };
+  };
+  const rollbackCard = (ctx: { prev?: Home; card?: Card; at: number } | undefined) => {
+    if (!ctx?.prev || !ctx.card) return;
+    const card = ctx.card;
+    queryClient.setQueryData<Home>(["home"], (cur) => {
+      if (!cur || cur.pool.some((c) => c.id === card.id)) return cur;
+      const pool = [...cur.pool];
+      pool.splice(Math.min(ctx.at, pool.length), 0, card);
+      return { ...cur, pool };
+    });
+  };
+
   const apply = useMutation({
     mutationFn: (cardId: number) => api.applyFriend({ cardId }),
-    onMutate: (cardId) => setApplyingIds((prev) => new Set(prev).add(cardId)),
-    onSuccess: (_res, cardId) => {
-      const card = pool.find((c) => c.id === cardId);
+    onMutate: (cardId) => {
+      setApplyingIds((prev) => new Set(prev).add(cardId));
+      const ctx = removeCardOptimistic(cardId);
       // Always "待对方通过" first — accept and reject wait the
       // same way, so the wait never leaks the outcome.
-      toast(`已向${card?.name ?? "对方"}申请好友，待对方通过…`);
+      toast(`已向${ctx.card?.name ?? "对方"}申请好友，待对方通过…`);
+      return ctx;
+    },
+    onSuccess: () => {
+      // Background sync: application slip + refilled pool.
       queryClient.invalidateQueries({ queryKey: ["home"] });
     },
-    onError: () => {
+    onError: (_e, _cardId, ctx) => {
+      rollbackCard(ctx);
       toast("申请没发出去，再试一次");
     },
     onSettled: (_res, _e, cardId) => {
@@ -2756,15 +2857,17 @@ function DeckPage({ home, onClose, toast, onChat, onCreateFriend }: { home: Home
 
   const dislike = useMutation({
     mutationFn: (cardId: number) => api.dislikeCard({ cardId }),
-    onMutate: (cardId) => setDislikingIds((prev) => new Set(prev).add(cardId)),
-    onSuccess: (_res, cardId) => {
-      const card = pool.find((c) => c.id === cardId);
-      toast(`已把${card?.name ?? "这张卡片"}移走并归档，新卡片资料和生活照齐全后会自动补进来`);
-      // Index stays put: the next card slides into this slot, and the
-      // header/footer counts re-render from the refreshed pool.
+    onMutate: (cardId) => {
+      setDislikingIds((prev) => new Set(prev).add(cardId));
+      const ctx = removeCardOptimistic(cardId);
+      toast(`已把${ctx.card?.name ?? "这张卡片"}移走并归档，新卡片资料和生活照齐全后会自动补进来`);
+      return ctx;
+    },
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["home"] });
     },
-    onError: () => {
+    onError: (_e, _cardId, ctx) => {
+      rollbackCard(ctx);
       toast("没移走，再试一次");
     },
     onSettled: (_res, _e, cardId) => {
@@ -3603,10 +3706,12 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
   return (
     // Full-height column inside the app shell: header pinned top,
     // message list flexes and scrolls in the middle (the only
-    // scroller on this page), composer pinned to the bottom safe
-    // area — secondary pages show no tab bar, so nothing sits
-    // between the composer and the viewport bottom.
-    <div className="page-in relative flex flex-col h-full min-h-0 pb-safe md:pb-0">
+    // scroller on this page), composer pinned to the bottom.
+    // No pb-safe here: the space root already pads its bottom by
+    // the host tab bar height (which iPhone also reports as the
+    // bottom safe-area inset), so pb-safe would reserve that bar
+    // a second time and leave an empty band under the composer.
+    <div className="page-in relative flex flex-col h-full min-h-0">
       <div className="flex items-center gap-3 pt-4 px-1 pb-3 shrink-0">
         <button type="button" aria-label="返回" onClick={onClose}
           className="btn-hand bg-[var(--surface)] w-10 h-10 flex items-center justify-center shrink-0"><ChevronLeft size={20} /></button>
@@ -3815,7 +3920,7 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
 
       {hasNewBelow && (
         <button type="button" onClick={scrollToBottom} aria-label="回到底部看新消息"
-          className="btn-hand absolute bottom-safe-offset-24 md:bottom-20 right-4 z-20 bg-[var(--surface)] px-4 py-1.5 text-sm shadow-lg">
+          className="btn-hand absolute bottom-20 right-4 z-20 bg-[var(--surface)] px-4 py-1.5 text-sm shadow-lg">
           有新消息 ↓
         </button>
       )}
@@ -5807,6 +5912,8 @@ function Toggle({ label, desc, value, onChange, dataSfx }: {
 function SettingsPage({ home, toast }: { home: Home; toast: (m: string) => void }) {
   const queryClient = useQueryClient();
   const [nickname, setNickname] = useState(home.settings.nickname);
+  const [batchText, setBatchText] = useState(String(home.settings.friendBatchSize));
+  useEffect(() => { setBatchText(String(home.settings.friendBatchSize)); }, [home.settings.friendBatchSize]);
   const [confirmReset, setConfirmReset] = useState(false);
   // Sound is a per-device preference (localStorage), so it lives
   // outside the owner's server settings — collaborators keep theirs.
@@ -5814,10 +5921,49 @@ function SettingsPage({ home, toast }: { home: Home; toast: (m: string) => void 
   useEffect(() => { setNickname(home.settings.nickname); }, [home.settings.nickname]);
 
   const update = useMutation({
-    mutationFn: (args: { foreignFriends?: boolean; proactive?: number; manualAffection?: boolean; showArchive?: boolean; recommendGender?: "" | "男" | "女"; nickname?: string }) => api.updateSettings(args),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["home"] }),
-    onError: () => toast("设置没保存成功，再试一次"),
+    mutationFn: (args: { foreignFriends?: boolean; proactive?: number; manualAffection?: boolean; showArchive?: boolean; recommendGender?: "" | "男" | "女"; friendBatchSize?: number; nickname?: string }) => api.updateSettings(args),
+    // Optimistic: the switch/select flips on the tap and the server
+    // write syncs behind it. Previously the control was bound
+    // straight to server data, so it only moved after the mutation
+    // plus a full home refetch — the ~1s lag. Only pool-affecting
+    // settings (foreign/gender/batch archive or re-slice cards
+    // server-side) still refresh home, in the background.
+    onMutate: (args) => {
+      const prev = queryClient.getQueryData<Home>(["home"]);
+      if (prev) {
+        queryClient.setQueryData<Home>(["home"], {
+          ...prev,
+          settings: { ...prev.settings, ...args },
+        });
+      }
+      return { prev };
+    },
+    onSuccess: (_r, args) => {
+      if (args.foreignFriends !== undefined
+        || args.recommendGender !== undefined
+        || args.friendBatchSize !== undefined) {
+        queryClient.invalidateQueries({ queryKey: ["home"] });
+      }
+    },
+    onError: (_e, _args, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData<Home>(["home"], ctx.prev);
+      // A failed batch save must not leave the draft showing a
+      // value the server never took.
+      setBatchText(String(ctx?.prev?.settings.friendBatchSize
+        ?? home.settings.friendBatchSize));
+      toast("设置没保存成功，再试一次");
+    },
   });
+  const batchValue = Math.max(1, Math.min(30,
+    Math.round(Number(batchText)) || home.settings.friendBatchSize));
+  const commitBatch = (v: number) => {
+    const n = Math.max(1, Math.min(30, Math.round(v) || home.settings.friendBatchSize));
+    setBatchText(String(n));
+    if (n !== home.settings.friendBatchSize) {
+      update.mutate({ friendBatchSize: n });
+      toast(`新好友批次已设为 ${n} 张`);
+    }
+  };
   const clearArchive = useMutation({
     mutationFn: () => api.clearArchive({}),
     onSuccess: (r) => {
@@ -5869,6 +6015,50 @@ function SettingsPage({ home, toast }: { home: Home; toast: (m: string) => void 
               <option value="男">男性</option>
               <option value="女">女性</option>
             </select>
+          </div>
+          <div className="py-3.5">
+            <div className="flex items-center gap-3">
+              <div className="flex-1 min-w-0">
+                <div className="font-hand text-lg leading-tight">新好友批次数量</div>
+                <div className="text-sm text-[var(--dim)] mt-0.5 leading-relaxed">
+                  添加好友时一叠卡片的数量，默认 10 张，可调 1–30 张。数量越大，后台预生成的卡片越多；调小后已经生成的多余卡片会留作后备，依次补进卡叠，不会白白丢弃。
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button type="button" aria-label="减少新好友批次数量"
+                  disabled={batchValue <= 1}
+                  onClick={() => commitBatch(batchValue - 1)}
+                  className="btn-hand bg-[var(--surface)] w-9 h-9 flex items-center justify-center disabled:opacity-40">
+                  <Minus size={16} />
+                </button>
+                <input {...FIELDS.updateSettings.friendBatchSize} type="number" inputMode="numeric"
+                  aria-label="新好友批次数量"
+                  value={batchText}
+                  onChange={(e) => setBatchText(e.target.value.replace(/[^0-9]/g, "").slice(0, 2))}
+                  onBlur={() => commitBatch(Number(batchText))}
+                  onKeyDown={(e) => { if (e.key === "Enter") commitBatch(Number(batchText)); }}
+                  className="w-14 rounded-full border-2 border-dashed border-[var(--border)] bg-[var(--paper)] px-2 py-1.5 text-center font-hand text-lg outline-none focus:border-[var(--accent)]" />
+                <button type="button" aria-label="增加新好友批次数量"
+                  disabled={batchValue >= 30}
+                  onClick={() => commitBatch(batchValue + 1)}
+                  className="btn-hand bg-[var(--surface)] w-9 h-9 flex items-center justify-center disabled:opacity-40">
+                  <Plus size={16} />
+                </button>
+                <span className="text-sm text-[var(--dim)]">张</span>
+              </div>
+            </div>
+            <div className="flex items-center gap-2.5 mt-2.5">
+              <span className="text-xs text-[var(--dim)] w-4 text-center">1</span>
+              <input {...FIELDS.updateSettings.friendBatchSize} type="range"
+                aria-label="新好友批次数量滑杆"
+                value={batchValue}
+                onChange={(e) => setBatchText(e.target.value)}
+                onPointerUp={(e) => commitBatch(Number(e.currentTarget.value))}
+                onKeyUp={(e) => commitBatch(Number(e.currentTarget.value))}
+                onBlur={(e) => commitBatch(Number(e.currentTarget.value))}
+                className="flex-1 accent-[var(--accent)]" />
+              <span className="text-xs text-[var(--dim)] w-6 text-center">30</span>
+            </div>
           </div>
           <div className="flex items-center gap-3 py-3.5">
             <div className="flex-1 min-w-0">
@@ -6054,7 +6244,10 @@ export function App() {
   const toastTimer = useRef<number | undefined>(undefined);
   // Global delegated UI sounds (buttons, switches, sliders…).
   useEffect(() => installGlobalSounds(), []);
-  const toast = (msg: string) => {
+  // Stable identity: memoized moment cards take toast as a prop, and
+  // a fresh closure per render would re-render the whole feed on
+  // every local state change (toast, tab-bar hide, scroll flags).
+  const toast = useCallback((msg: string) => {
     // Failure / validation toasts get the soft error thud; other
     // toasts stay silent here because their action already sounded
     // (click, toggle, notify watcher, completion chime…).
@@ -6064,7 +6257,7 @@ export function App() {
     setToastMsg(msg);
     window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToastMsg(""), 4200);
-  };
+  }, []);
   // Live moments arrive unread and stay out of the feed until the
   // user chooses to look (banner / pill / tab), so a friend posting
   // never shoves the reading position around mid-browse, mid-comment
@@ -6074,8 +6267,26 @@ export function App() {
   const [highlightMoment, setHighlightMoment] = useState<{ id: number; nonce: number } | null>(null);
   const [catchUpDone, setCatchUpDone] = useState(false);
   const [feedScrolled, setFeedScrolled] = useState(false);
+  // Bottom tab bar auto-hide: scrolling down a stretch slides it
+  // away (fade + sink), any upward scroll brings it straight back.
+  const [navHidden, setNavHidden] = useState(false);
+  const navScrollRef = useRef({
+    lastTop: 0, down: 0, up: 0, hidden: false, viewKey: "", suppressUntil: 0,
+  });
   const viewRef = useRef({ tab, overlay: false, chatId: null as number | null });
   viewRef.current = { tab, overlay: chatId !== null || profileId !== null || deckOpen || createOpen, chatId };
+  // Any page switch lands with the tab bar visible and resets the
+  // scroll baseline here, at switch time — not on the next scroll
+  // event, which may be the user's first real scroll (when the
+  // switch itself produced no scroll event, e.g. top -> top).
+  useEffect(() => {
+    const s = navScrollRef.current;
+    s.viewKey = `${tab}:${chatId !== null || profileId !== null || deckOpen || createOpen}`;
+    s.lastTop = mainRef.current?.scrollTop ?? 0;
+    s.down = 0; s.up = 0;
+    s.suppressUntil = performance.now() + 700;
+    if (s.hidden) { s.hidden = false; setNavHidden(false); }
+  }, [tab, chatId, profileId, archiveId, deckOpen, createOpen]);
   const revealNewMoments = useCallback((ids: number[], highlight = false) => {
     if (ids.length === 0) return;
     setRevealedIds((prev) => new Set([...prev, ...ids]));
@@ -6088,7 +6299,53 @@ export function App() {
   useEffect(() => {
     const el = mainRef.current;
     if (!el) return;
-    const onScroll = () => setFeedScrolled(el.scrollTop > 240);
+    const setHidden = (hidden: boolean) => {
+      const s = navScrollRef.current;
+      if (s.hidden === hidden) return;
+      s.hidden = hidden;
+      setNavHidden(hidden);
+    };
+    const onScroll = () => {
+      const top = el.scrollTop;
+      setFeedScrolled(top > 240);
+      const s = navScrollRef.current;
+      const view = viewRef.current;
+      const viewKey = `${view.tab}:${view.overlay}`;
+      const now = performance.now();
+      // Page switch / entering or leaving a secondary page: the
+      // scroll jump that follows (top reset, position restore,
+      // highlight scroll) is programmatic, not the user browsing —
+      // always land with the bar visible and ignore that movement.
+      if (viewKey !== s.viewKey) {
+        s.viewKey = viewKey;
+        s.lastTop = top;
+        s.down = 0; s.up = 0;
+        s.suppressUntil = now + 700;
+        setHidden(false);
+        return;
+      }
+      const delta = top - s.lastTop;
+      s.lastTop = top;
+      // Near the top (or on a secondary page, which has no bar)
+      // the bar is always shown.
+      if (view.overlay || top <= 48) {
+        s.down = 0; s.up = 0;
+        setHidden(false);
+        return;
+      }
+      if (now < s.suppressUntil) { s.down = 0; return; }
+      if (delta > 0) {
+        s.down += delta; s.up = 0;
+        // Hide only after a real downward stretch past the header
+        // zone, so small adjustments never make the bar vanish.
+        if (top > 96 && s.down >= 56) setHidden(true);
+      } else if (delta < 0) {
+        s.up += -delta; s.down = 0;
+        // Upward intent shows it immediately (6px just filters
+        // jitter / rubber-band noise).
+        if (s.up >= 6) setHidden(false);
+      }
+    };
     onScroll();
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
@@ -6480,9 +6737,11 @@ export function App() {
     };
   }, [data?.bootstrapped, catchUpDone]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // idle background work: refill card pool toward 20 + generate missing photos one by one
+  // idle background work: refill card pool toward the batch size
+  // setting + generate missing photos one by one
   const bgRunning = useRef(false);
   const poolCount = data?.pool.length ?? 0;
+  const batchSize = data?.settings.friendBatchSize ?? 10;
   const bootstrapped = data?.bootstrapped ?? false;
   // A live moment's photo (or a new friend's avatar) can become
   // pending long after the pool filled: wake the idle loop for it.
@@ -6500,7 +6759,7 @@ export function App() {
           const refill = await api.refillPool({});
           const photo = await api.ensurePhotos({});
           queryClient.invalidateQueries({ queryKey: ["home"] });
-          if (refill.poolCount >= 20 && refill.preparingCount === 0 && photo.remaining === 0) break;
+          if (refill.poolCount >= refill.targetCount && refill.preparingCount === 0 && photo.remaining === 0) break;
           if (refill.added === 0 && photo.done === null && photo.remaining > 0) {
             await new Promise((r) => setTimeout(r, 20000)); // generation hiccup: back off
           } else {
@@ -6513,7 +6772,7 @@ export function App() {
       bgRunning.current = false;
     })();
     return () => { cancelled = true; bgRunning.current = false; };
-  }, [bootstrapped, poolCount < 20, hasPendingPhotos]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [bootstrapped, poolCount < batchSize, hasPendingPhotos]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Arrival sounds, derived from home-data transitions so every
   // path (proactive, delayed reply, live moment, comment reply,
@@ -6578,7 +6837,21 @@ export function App() {
 
   const friendById = useMemo(() => new Map((data?.friends ?? []).map((f) => [f.id, f])), [data]);
   const pendingNewMoments = (data?.moments ?? []).filter((m) => m.isNew && !revealedIds.has(m.id));
-  const visibleMoments = (data?.moments ?? []).filter((m) => !m.isNew || revealedIds.has(m.id));
+  const visibleMoments = useMemo(
+    () => (data?.moments ?? []).filter((m) => !m.isNew || revealedIds.has(m.id)),
+    [data, revealedIds]);
+  // Stable gallery identity for memoized moment cards.
+  const feedGallery = useMemo<LightboxItem[]>(() => visibleMoments
+    .filter((x) => x.photoUrl).map((x) => {
+      const f = friendById.get(x.characterId);
+      return {
+        id: x.id, src: x.photoUrl!,
+        alt: `${f?.name ?? "好友"}分享的照片`,
+        caption: `${f?.name ?? "好友"} · ${x.location || f?.city || ""}`,
+        anchor: `moment-${x.id}`,
+        saveName: photoSaveBase(f?.name ?? "好友", x.createdAt),
+      };
+    }), [visibleMoments, friendById]);
   const pendingNewNames = [...new Set(pendingNewMoments.flatMap((m) => {
     const name = friendById.get(m.characterId)?.name;
     return name ? [name] : [];
@@ -6595,12 +6868,12 @@ export function App() {
   // additionally remembers the profile position underneath it.
   const primaryScrollRef = useRef(0);
   const archiveReturnScrollRef = useRef(0);
-  const enterSecondary = (scrollTop = true) => {
+  const enterSecondary = useCallback((scrollTop = true) => {
     if (!inOverlay && mainRef.current) {
       primaryScrollRef.current = mainRef.current.scrollTop;
     }
     if (scrollTop) requestAnimationFrame(scrollAppToTop);
-  };
+  }, [inOverlay]);
   const exitToPrimary = () => {
     requestAnimationFrame(() => {
       mainRef.current?.scrollTo(
@@ -6614,12 +6887,14 @@ export function App() {
     setProfileReturnChatId(null); setProfileId(null); setArchiveId(null); setDeckOpen(false); setChatId(id);
   };
   const closeChat = () => { setChatId(null); exitToPrimary(); };
-  const openProfile = (id: number) => {
+  // Stable while on a primary page, so memoized moment cards do
+  // not re-render on unrelated App state changes.
+  const openProfile = useCallback((id: number) => {
     enterSecondary();
     chatRestoreRef.current = null;
     setFocusMoment(null); setHighlightMoment(null);
     setProfileReturnChatId(null); setChatId(null); setArchiveId(null); setProfileId(id);
-  };
+  }, [enterSecondary]);
   const openProfileFromChat = (id: number, scrollTop: number, draft: string) => {
     enterSecondary();
     chatRestoreRef.current = { friendId: id, scrollTop, draft };
@@ -6733,16 +7008,7 @@ export function App() {
   } else if (deckOpen) {
     content = <DeckPage home={data} onClose={closeDeck} toast={toast} onChat={openChat} onCreateFriend={openCreate} />;
   } else if (tab === "moments") {
-    const momentGallery = visibleMoments.filter((x) => x.photoUrl).map((x) => {
-      const f = friendById.get(x.characterId);
-      return {
-        id: x.id, src: x.photoUrl!,
-        alt: `${f?.name ?? "好友"}分享的照片`,
-        caption: `${f?.name ?? "好友"} · ${x.location || f?.city || ""}`,
-        anchor: `moment-${x.id}`,
-        saveName: photoSaveBase(f?.name ?? "好友", x.createdAt),
-      };
-    });
+    const momentGallery = feedGallery;
     content = (
       <div className="page-in">
         <PageTitle title="朋友圈" sub="朋友们今天的生活，都贴在这页手帐上" seed={0} />
@@ -6768,9 +7034,9 @@ export function App() {
             </button>
           ))}
         </ScrollFade>
-        <div className="mt-3">
-          <ApplicationsStrip applications={data.applications} onChat={openChat} />
-        </div>
+        {/* Friend-application slips live only on the friends tab (and
+            in the add-friend deck where they're filed) — not here, so
+            the moments feed isn't carrying a duplicate notice. */}
         {data.unreadCommentReplies > 0 && (
           <button type="button"
             aria-label={`查看${data.unreadCommentReplies}条新评论回复`}
@@ -6935,6 +7201,13 @@ export function App() {
       requestAnimationFrame(scrollAppToTop);
     }
   };
+  // Floating pills sit above the tab bar; when it auto-hides on
+  // scroll they settle down toward the bottom edge with it.
+  const floatBottomClass = inOverlay
+    ? "bottom-safe-offset-24 md:bottom-20"
+    : navHidden
+      ? "bottom-safe-offset-6 md:bottom-20"
+      : "bottom-36 md:bottom-20";
 
   return (
     <LightboxProvider toast={toast}>
@@ -6975,17 +7248,25 @@ export function App() {
 
       {/* Bottom tab bar: primary pages only. Secondary pages
           (chat, profile, archive, deck, create/edit) get the full
-          height and their own back button. */}
+          height and their own back button. Every tab is the same
+          fixed-size capsule (equal flex slots, fixed height) inside
+          a uniform 6px inset, so the selected pink capsule is
+          concentric with the bar's own rounded outline — leftmost
+          and rightmost curves parallel the bar's ends. Scrolling
+          down sinks + fades it away; scrolling up brings it back. */}
       {!inOverlay && (
-      <nav aria-label="主导航" className="md:hidden fixed bottom-0 inset-x-0 z-40 pb-safe">
-        <div className="mx-3 mb-2 paper-card !rounded-full px-2 py-1.5 flex justify-around shadow-lg">
+      <nav aria-label="主导航" aria-hidden={navHidden || undefined}
+        className={`md:hidden fixed bottom-0 inset-x-0 z-40 pb-safe transition-[transform,opacity] duration-300 ease-out motion-reduce:transition-none ${
+          navHidden ? "translate-y-[calc(100%+16px)] opacity-0 pointer-events-none" : "translate-y-0 opacity-100"}`}>
+        <div className="mx-3 mb-2 paper-card !rounded-full p-1.5 flex gap-1 shadow-lg">
           {tabs.map((t) => (
             <button key={t.key} type="button" onClick={() => goTab(t.key)}
+              tabIndex={navHidden ? -1 : undefined}
               aria-label={t.label} aria-current={!inOverlay && tab === t.key ? "page" : undefined}
-              className={`relative flex flex-col items-center gap-0.5 px-4 py-1.5 rounded-full font-hand text-sm ${
+              className={`relative flex-1 basis-0 h-[52px] flex flex-col items-center justify-center gap-0.5 rounded-full font-hand text-sm leading-none transition-colors duration-200 ${
                 !inOverlay && tab === t.key ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--dim)]"}`}>
               {t.icon}{t.label}
-              {!!t.badge && <span className="absolute top-0 right-1 min-w-5 h-5 px-1 rounded-full bg-[var(--stamp)] text-white text-[11px] flex items-center justify-center font-bold">{t.badge}</span>}
+              {!!t.badge && <span className="absolute top-0.5 right-[calc(50%-30px)] min-w-5 h-5 px-1 rounded-full bg-[var(--stamp)] text-white text-[11px] flex items-center justify-center font-bold">{t.badge}</span>}
             </button>
           ))}
         </div>
@@ -6993,7 +7274,7 @@ export function App() {
       )}
 
       {pendingNewMoments.length > 0 && (inOverlay || tab !== "moments" || feedScrolled) && (
-        <div className={`fixed left-1/2 -translate-x-1/2 z-40 max-w-[92vw] ${inOverlay ? "bottom-safe-offset-24 md:bottom-20" : "bottom-36 md:bottom-20"}`}>
+        <div className={`fixed left-1/2 -translate-x-1/2 z-40 max-w-[92vw] ${floatBottomClass} transition-[bottom] duration-300 ease-out motion-reduce:transition-none`}>
           <button type="button"
             aria-label={`查看${pendingNewMoments.length}条新动态`}
             onClick={() => goTab("moments")}
@@ -7008,7 +7289,7 @@ export function App() {
       )}
 
       {!createOpen && activeCreationJob && (
-        <div className={`fixed left-1/2 -translate-x-1/2 z-40 max-w-[92vw] ${inOverlay ? "bottom-safe-offset-24 md:bottom-20" : "bottom-36 md:bottom-20"}`}>
+        <div className={`fixed left-1/2 -translate-x-1/2 z-40 max-w-[92vw] ${floatBottomClass} transition-[bottom] duration-300 ease-out motion-reduce:transition-none`}>
           <div role="status"
             className="btn-hand bg-[var(--surface)] px-5 py-2.5 font-hand text-[15px] shadow-xl inline-flex items-center gap-2 -rotate-1">
             <span className="flex gap-1 shrink-0" aria-hidden>
@@ -7024,7 +7305,7 @@ export function App() {
       )}
 
       {!createOpen && !activeCreationJob && failedCreationJob && (
-        <div className={`fixed left-1/2 -translate-x-1/2 z-40 max-w-[94vw] ${inOverlay ? "bottom-safe-offset-24 md:bottom-20" : "bottom-36 md:bottom-20"}`}>
+        <div className={`fixed left-1/2 -translate-x-1/2 z-40 max-w-[94vw] ${floatBottomClass} transition-[bottom] duration-300 ease-out motion-reduce:transition-none`}>
           <div role="alert"
             className="paper-card px-4 py-2.5 shadow-xl flex items-center gap-2 -rotate-1">
             <span className="font-hand text-[15px] truncate">

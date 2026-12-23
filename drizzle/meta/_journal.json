@@ -113,6 +113,13 @@
       "when": 1798017709548,
       "tag": "0016_creation_jobs",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1798041730004,
+      "tag": "0017_friend_batch_size_setting",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,1 @@
+ALTER TABLE settings ADD COLUMN friend_batch_size INTEGER NOT NULL DEFAULT 10;

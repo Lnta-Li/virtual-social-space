@@ -212,6 +212,30 @@ body {
   }
 }
 
+/* Instant press feedback on every button, not just .btn-hand ones:
+   the tap must register visually on pointer-down, before any
+   server round trip. touch-action manipulation also removes the
+   double-tap-zoom tap delay. `scale` composes with Tailwind's
+   rotate/translate utilities instead of overriding them. */
+@layer base {
+  button, [role="button"], select, summary {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  /* In the base layer so a button's own Tailwind transition
+     utility (colors, transform) still wins where specified. */
+  button {
+    transition: scale .08s ease;
+  }
+  button:not(:disabled):active {
+    scale: .96;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    button { transition: none; }
+    button:not(:disabled):active { scale: none; }
+  }
+}
+
 /* Scrollbars: hidden everywhere (edge gradient fades hint at more
    content instead), except the chat log which keeps a thin,
    track-less, arrow-less scrapbook-toned thumb. */
