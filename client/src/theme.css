@@ -1,0 +1,235 @@
+@import url('https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&family=Caveat:wght@500;700&display=swap');
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px; --text-xs--line-height: 16px;
+  --text-sm: 14px; --text-sm--line-height: 20px;
+  --text-base: 16px; --text-base--line-height: 24px;
+  --text-lg: 18px; --text-lg--line-height: 28px;
+  --text-xl: 20px; --text-xl--line-height: 28px;
+  --text-2xl: 24px; --text-2xl--line-height: 32px;
+  --text-3xl: 30px; --text-3xl--line-height: 36px;
+  --font-hand: "ZCOOL KuaiLe", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-latin: "Caveat", cursive;
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #f3e9d2;
+  --paper: #fbf4e2;
+  --surface: #fffaf0;
+  --surface2: #fdf1d7;
+  --text: #3d3428;
+  --dim: #8a7a63;
+  --border: #e3d3ae;
+  --accent: #d96c8a;
+  --accent-deep: #c14f71;
+  --on-accent: #fff8ee;
+  --matcha: #7d9b5a;
+  --sky: #6fa3ba;
+  --mustard: #d9a53a;
+  --stamp: #c4504e;
+  --shadow: rgba(93, 70, 38, 0.18);
+  --radius: 14px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #221d2b;
+    --paper: #2c2536;
+    --surface: #352d42;
+    --surface2: #3e344d;
+    --text: #f2e7d3;
+    --dim: #b3a48d;
+    --border: #55466a;
+    --accent: #e58aa5;
+    --accent-deep: #ef9db6;
+    --on-accent: #3a2430;
+    --matcha: #a4c183;
+    --sky: #93c0d4;
+    --mustard: #e7bd63;
+    --stamp: #ef8a86;
+    --shadow: rgba(0, 0, 0, 0.45);
+  }
+}
+
+body {
+  background:
+    radial-gradient(circle, color-mix(in srgb, var(--dim) 26%, transparent) 1.1px, transparent 1.2px) 0 0 / 22px 22px,
+    var(--bg);
+  color: var(--text);
+  font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+.font-hand { font-family: var(--font-hand); }
+.font-latin { font-family: var(--font-latin); }
+
+/* paper card with soft lift */
+.paper-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--border) 70%, transparent), 0 10px 24px -14px var(--shadow);
+}
+
+/* washi tape strip */
+.washi {
+  position: absolute;
+  width: 92px; height: 24px;
+  border-left: 2px dashed rgba(255,255,255,.55);
+  border-right: 2px dashed rgba(255,255,255,.55);
+  opacity: .82;
+  pointer-events: none;
+  mix-blend-mode: multiply;
+}
+@media (prefers-color-scheme: dark) { .washi { mix-blend-mode: screen; opacity: .5; } }
+.washi-pink { background: repeating-linear-gradient(45deg, #f4b8c8 0 8px, #f8cbda 8px 16px); }
+.washi-mint { background: repeating-linear-gradient(-45deg, #b7d8b0 0 8px, #cfe6c8 8px 16px); }
+.washi-lemon { background: repeating-linear-gradient(45deg, #f2d98c 0 8px, #f7e6ae 8px 16px); }
+.washi-sky { background: repeating-linear-gradient(-45deg, #a9cbdd 0 8px, #c2dcea 8px 16px); }
+
+/* rubber stamp */
+.stamp {
+  font-family: var(--font-hand);
+  color: var(--stamp);
+  border: 2.5px solid var(--stamp);
+  border-radius: 8px;
+  padding: 2px 10px;
+  transform: rotate(-6deg);
+  opacity: .88;
+  letter-spacing: .12em;
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='60'%3E%3Cfilter id='n'%3E%3CfeTurbulence baseFrequency='0.9' numOctaves='2'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.92 0.08'/%3E%3C/filter%3E%3Crect width='60' height='60' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* stitched dashed rule */
+.stitch { border-top: 2px dashed var(--border); }
+
+/* polaroid */
+.polaroid {
+  background: #fffdf6;
+  padding: 8px 8px 30px;
+  border-radius: 4px;
+  box-shadow: 0 12px 26px -12px var(--shadow);
+  border: 1px solid rgba(0,0,0,.05);
+}
+@media (prefers-color-scheme: dark) { .polaroid { background: #efe6d2; } }
+
+/* sticker badge */
+.sticker {
+  display: inline-flex; align-items: center; gap: 4px;
+  border-radius: 999px; padding: 2px 10px;
+  font-size: 12px; line-height: 18px;
+  border: 1.5px solid var(--surface);
+  box-shadow: 0 2px 6px -2px var(--shadow);
+}
+
+/* hand-drawn-ish button */
+.btn-hand {
+  font-family: var(--font-hand);
+  border-radius: 999px;
+  border: 2px solid color-mix(in srgb, var(--text) 72%, transparent);
+  box-shadow: 0 3px 0 color-mix(in srgb, var(--text) 72%, transparent);
+  transition: transform .08s ease, box-shadow .08s ease;
+}
+.btn-hand:active { transform: translateY(2px); box-shadow: 0 1px 0 color-mix(in srgb, var(--text) 72%, transparent); }
+.btn-hand:disabled { opacity: .55; }
+
+@keyframes floaty { 0%,100% { transform: translateY(0) rotate(var(--r,0deg)); } 50% { transform: translateY(-5px) rotate(var(--r,0deg)); } }
+.floaty { animation: floaty 3.2s ease-in-out infinite; }
+
+@keyframes stamp-in {
+  0% { transform: scale(2.2) rotate(-18deg); opacity: 0; }
+  60% { transform: scale(.94) rotate(-5deg); opacity: 1; }
+  100% { transform: scale(1) rotate(-6deg); opacity: .92; }
+}
+.stamp-in { animation: stamp-in .38s cubic-bezier(.2,1.4,.4,1) both; }
+
+@keyframes typing-dot { 0%,60%,100% { transform: translateY(0); opacity:.4 } 30% { transform: translateY(-4px); opacity:1 } }
+.typing-dot { animation: typing-dot 1.1s infinite; }
+.typing-dot:nth-child(2) { animation-delay: .15s; }
+.typing-dot:nth-child(3) { animation-delay: .3s; }
+
+@keyframes page-in { from { opacity: 0; transform: translateY(10px) rotate(.3deg); } to { opacity: 1; transform: none; } }
+.page-in { animation: page-in .32s ease both; }
+
+@keyframes wiggle { 0%,100% { transform: rotate(-3deg);} 50% { transform: rotate(3deg);} }
+.wiggle { animation: wiggle 1.6s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .floaty, .wiggle, .page-in, .stamp-in { animation: none; }
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}
+
+/* Scrollbars: hidden everywhere (edge gradient fades hint at more
+   content instead), except the chat log which keeps a thin,
+   track-less, arrow-less scrapbook-toned thumb. */
+* { scrollbar-width: none; -ms-overflow-style: none; }
+*::-webkit-scrollbar { width: 0; height: 0; display: none; }
+
+.chat-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--accent) 55%, var(--border)) transparent;
+}
+.chat-scroll::-webkit-scrollbar { width: 6px; height: 6px; display: block; }
+.chat-scroll::-webkit-scrollbar-track { background: transparent; }
+.chat-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--accent) 55%, var(--border));
+  border-radius: 999px;
+}
+.chat-scroll::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+.chat-scroll::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+.chat-scroll::-webkit-scrollbar-corner { background: transparent; }
+
+/* Gradient edge fades for scrollable regions */
+.scroll-fade-edge {
+  position: absolute; pointer-events: none; z-index: 10;
+  opacity: 0; transition: opacity .25s ease;
+}
+.scroll-fade-edge.is-visible { opacity: 1; }
+.scroll-fade-left {
+  top: 0; bottom: 0; left: 0; width: 48px;
+  background: linear-gradient(to right, var(--bg) 12%, transparent);
+}
+.scroll-fade-right {
+  top: 0; bottom: 0; right: 0; width: 48px;
+  background: linear-gradient(to left, var(--bg) 12%, transparent);
+}
+.scroll-fade-top {
+  top: 0; left: 0; right: 0; height: 36px;
+  background: linear-gradient(to bottom, var(--bg) 12%, transparent);
+}
+.scroll-fade-bottom {
+  bottom: 0; left: 0; right: 0; height: 44px;
+  background: linear-gradient(to top, var(--bg) 12%, transparent);
+}
+
+/* Whole-page scroll fades (feed, friends, settings, profile…) */
+.page-fade {
+  position: fixed; left: 0; right: 0; pointer-events: none; z-index: 30;
+  opacity: 0; transition: opacity .25s ease;
+}
+.page-fade.is-visible { opacity: 1; }
+.page-fade-top {
+  top: 0; height: 44px;
+  background: linear-gradient(to bottom, var(--bg) 20%, transparent);
+}
+.page-fade-bottom {
+  bottom: 0; height: 76px;
+  background: linear-gradient(to top, var(--bg) 25%, transparent);
+}
+
+/* Mouse drag-to-scroll rails: no native image drag / text selection */
+.drag-scroll { cursor: grab; }
+.drag-scroll:active { cursor: grabbing; }
+.drag-scroll img { -webkit-user-drag: none; user-select: none; }

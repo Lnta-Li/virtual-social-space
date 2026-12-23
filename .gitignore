@@ -1,0 +1,11 @@
+node_modules/
+dist/
+client/dist/
+server/dist/
+.space-build/
+.space-build-cvm/
+.bun-cache/
+*.db
+*.sqlite
+.env
+.env.*

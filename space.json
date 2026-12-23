@@ -1,0 +1,8 @@
+{
+  "description": "一个虚拟社交空间应用，用户浏览虚拟角色朋友圈动态、通过卡片添加好友、与角色聊天。",
+  "entry": "client/dist/index.html",
+  "name": "虚拟社交空间",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "xu-ni-she-jiao-kong-jian"
+}
