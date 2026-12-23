@@ -15,6 +15,41 @@
       "when": 1797989421251,
       "tag": "0002_virtual_social_core",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797993168990,
+      "tag": "0003_chat_media_messages",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797993253497,
+      "tag": "0004_chat_video_callback_token",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797993805088,
+      "tag": "0005_async_comment_replies",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797995160881,
+      "tag": "0006_chat_typing_style_and_scheduled_delivery",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797996447481,
+      "tag": "0007_live_moments_scheduling",
+      "breakpoints": true
     }
   ]
 }

@@ -158,11 +158,29 @@ body {
 @keyframes page-in { from { opacity: 0; transform: translateY(10px) rotate(.3deg); } to { opacity: 1; transform: none; } }
 .page-in { animation: page-in .32s ease both; }
 
+/* A chat bubble landing: bubbles arrive one by one with typing time
+   between them, each popping in gently. */
+@keyframes msg-in { from { opacity: 0; transform: translateY(7px) scale(.97); } to { opacity: 1; transform: none; } }
+.msg-in { animation: msg-in .26s ease both; }
+
 @keyframes wiggle { 0%,100% { transform: rotate(-3deg);} 50% { transform: rotate(3deg);} }
 .wiggle { animation: wiggle 1.6s ease-in-out infinite; }
 
+@keyframes lightbox-in { from { opacity: 0; } to { opacity: 1; } }
+.lightbox-in { animation: lightbox-in .18s ease both; }
+/* NOTE: no entrance animation on the lightbox <img> itself — an
+   animation fill would override the inline zoom/pan transform and
+   the photo would never actually scale. */
+
+/* Flash ring on the photo the lightbox landed back on */
+@keyframes locate-flash {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  25%, 65% { box-shadow: 0 0 0 4px var(--accent), 0 0 22px 6px color-mix(in srgb, var(--accent) 55%, transparent); }
+}
+.lightbox-locate-flash { animation: locate-flash 1.5s ease both; border-radius: 12px; }
+
 @media (prefers-reduced-motion: reduce) {
-  .floaty, .wiggle, .page-in, .stamp-in { animation: none; }
+  .floaty, .wiggle, .page-in, .stamp-in, .lightbox-in, .lightbox-locate-flash, .msg-in { animation: none; }
 }
 
 @layer base {
