@@ -20,6 +20,12 @@ setFailureNoticeText((_error, message) =>
     ? message
     : "操作没能确认结果，检查一下网络再试一次");
 
+// First-open friend generation, single-flighted at module scope so
+// remounts / double effects / a second tab in this page can never
+// fire parallel bootstrap requests. (The server also claims the
+// generation atomically; this is the second line of defence.)
+let bootstrapFlight: Promise<void> | null = null;
+
 /** Image/video files carried by a paste event (Ctrl+V on desktop,
     long-press → 粘贴 on mobile). Empty for a plain-text paste, so
     callers only preventDefault when files are actually present and
@@ -5945,18 +5951,34 @@ export function App() {
   });
   const data = home.data;
 
-  const bootstrap = useMutation({
-    mutationFn: () => api.bootstrap({}),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["home"] }),
-  });
-  const bootstrappingRef = useRef(false);
+  // First-open generation: single-flight (module scope) plus a
+  // poll, because losing the server-side claim race returns
+  // immediately with created=0 while the winner is still
+  // generating — keep refreshing home until bootstrapped flips,
+  // and re-ask bootstrap each tick (a cheap no-op while claimed;
+  // it also reclaims if the winner crashed). A hard failure stops
+  // the auto-retry and waits for the manual retry button, so a
+  // broken generation is not re-billed every few seconds. Once
+  // bootstrapped, this never runs again — deleting every friend
+  // does not regenerate anyone.
+  const [bootstrapFailed, setBootstrapFailed] = useState(false);
+  const runBootstrap = useCallback(() => {
+    if (bootstrapFlight) return;
+    setBootstrapFailed(false);
+    bootstrapFlight = api.bootstrap({})
+      .then(() => queryClient.invalidateQueries({ queryKey: ["home"] }))
+      .catch(() => setBootstrapFailed(true))
+      .finally(() => { bootstrapFlight = null; });
+  }, [queryClient]);
   useEffect(() => {
-    if (data && !data.bootstrapped && data.friends.length === 0 && !bootstrappingRef.current) {
-      bootstrappingRef.current = true;
-      bootstrap.mutate();
-    }
-    if (data?.bootstrapped) bootstrappingRef.current = false;
-  }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!data || data.bootstrapped || bootstrapFailed) return;
+    runBootstrap();
+    const timer = window.setInterval(() => {
+      void queryClient.invalidateQueries({ queryKey: ["home"] });
+      runBootstrap();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [data?.bootstrapped, bootstrapFailed, runBootstrap, queryClient]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // One-time-per-open data repair (owner only; silently skipped for
   // collaborators): stranger relations, false-acquaintance openers,
@@ -6399,7 +6421,7 @@ export function App() {
         <button type="button" onClick={() => home.refetch()} className="btn-hand bg-[var(--accent)] text-[var(--on-accent)] px-6 py-2 mt-5">再试一次</button>
       </div>
     );
-  } else if (!data.bootstrapped || data.friends.length === 0) {
+  } else if (!data.bootstrapped) {
     content = (
       <div className="pt-16 text-center px-4">
         <div className="relative inline-block">
@@ -6415,10 +6437,10 @@ export function App() {
           <i className="typing-dot w-2.5 h-2.5 rounded-full bg-[var(--matcha)] inline-block" />
           <i className="typing-dot w-2.5 h-2.5 rounded-full bg-[var(--mustard)] inline-block" />
         </div>
-        {bootstrap.isError && (
+        {bootstrapFailed && (
           <div className="mt-6">
             <p className="text-sm text-[var(--stamp)]">认识新朋友时出了点小状况</p>
-            <button type="button" onClick={() => { bootstrappingRef.current = true; bootstrap.mutate(); }}
+            <button type="button" onClick={runBootstrap}
               className="btn-hand bg-[var(--accent)] text-[var(--on-accent)] px-6 py-2 mt-3">再试一次</button>
           </div>
         )}
@@ -6519,8 +6541,17 @@ export function App() {
           <div className="paper-card relative mt-6 p-8 text-center">
             <Washi seed={4} className="-top-2.5 left-1/2 -translate-x-1/2" rotate={2} />
             <Coffee size={36} className="mx-auto text-[var(--accent)]" />
-            <p className="font-hand text-xl mt-3">朋友们正在过自己的生活</p>
-            <p className="text-sm text-[var(--dim)] mt-2">稍等一会儿，他们的动态就会贴到这页上。</p>
+            {data.friends.length === 0 ? (
+              <>
+                <p className="font-hand text-xl mt-3">这页手帐还空着</p>
+                <p className="text-sm text-[var(--dim)] mt-2">点上面的「添加好友」，去认识几位新朋友吧。</p>
+              </>
+            ) : (
+              <>
+                <p className="font-hand text-xl mt-3">朋友们正在过自己的生活</p>
+                <p className="text-sm text-[var(--dim)] mt-2">稍等一会儿，他们的动态就会贴到这页上。</p>
+              </>
+            )}
           </div>
         ) : (
           <MomentsMasonry

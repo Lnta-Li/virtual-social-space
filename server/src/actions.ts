@@ -513,43 +513,121 @@ function cleanMemorySummary(summary: string): string {
    普通手机随手拍") still came out as camera photography: shallow depth
    of field, styled light, retouched skin, composed like an ad. So the
    style block now spells out the phone-snapshot traits AND the banned
-   photography traits, and each photo samples 2-3 concrete imperfections
-   (tilted framing, imperfect exposure, noise, cluttered background…)
-   from separate categories, so no two photos share the same flaw set
-   and none of them is uniformly grungy either — like a real camera
-   roll. The one exception: a minority of moment photos (~20%, judged
-   from the moment's content + the friend's personality) are 手机精拍 —
-   deliberately framed/lit phone photos for occasions people really do
-   shoot carefully （探店打卡/旅行/生日/穿搭…), still phone, never camera.
+   photography traits, and each photo samples 1-2 concrete imperfections
+   from separate categories, so no two photos share the same flaw set.
+   The imperfections act ONLY on capture/quality — casual slightly-off
+   framing, mild noise/compression, imperfect exposure and white
+   balance, slight motion blur, ordinary phone-lens rendering. The
+   person and the environment themselves stay good-looking, clean and
+   tidy (clean-environment clause in every style block): realism must never be
+   bought by making the room/desk/background dirty or cluttered — the
+   owner rejected exactly that （脏乱差）. That clean-environment rule is
+   only the floor, not one style for everybody: how a photo is shot
+   follows the person (photoTierOf below, from personality / post
+   style / occupation / tags). Refined photo-lovers （精致修图型/爱晒图/
+   形象相关职业） may beauty-filter and retouch （美颜磨皮、肤色均匀明亮、
+   色调干净通透）, frame and light deliberately, sample only 0-1 mild
+   flaw, and land 手机精拍 far more often; ordinary people get the
+   straight-out-of-phone snapshot with 1-2 flaws; easygoing people
+   （佛系随和/不讲究） shoot even more casually with 2 flaws and looser
+   framing/exposure. Occasions people really do shoot carefully
+   （探店打卡/旅行/生日/穿搭…） push every tier toward 精拍， and
+   late-night / low-light scenes may carry visibly more noise. The
+   floor never moves for anyone: clean tidy environment, no 脏乱差，
+   no camera-photography look.
    Avatars are the other exception (avatarPromptFor below): an avatar
    is the best photo a person picks for themselves, so it is polished
    and flaw-free by default, casual only for casual personalities.
    The four-panel character sheet stays studio by design (archive only).
    Already-generated photos are untouched; this governs new generation. */
+/** The environment itself is always clean and pleasant — the realism
+    flaws live in the capture/quality only, never in a dirty room. */
+const CLEAN_ENV_CLAUSE =
+  "人物与环境本身好看整洁：房间、桌面和背景干净整洁有序，物品摆放正常，光线舒适自然；严禁把环境生成得脏乱差——不要杂物堆积、不要污渍、不要破旧凌乱、不要没收拾的角落。只是照片画质是普通手机随手拍，不像精修大片。";
 const PHONE_SNAPSHOT_CORE =
-  "普通人用手机随手拍的日常照片，手机直出、没有修图：深景深，前景背景都基本清晰；光线是现场的真实光（室内顶灯、窗边自然光、路灯、店内灯光），明暗不均匀，不打光；皮肤是真实皮肤，有毛孔、油光和肤色不均，不磨皮不美颜；人物表情动作自然，不摆姿势；色彩是手机自动曝光的直出色，没有精修调色。严禁相机摄影感：不要大光圈浅景深和背景虚化光斑、不要电影级打光、不要广告式构图、不要写真摆姿、不要影棚光、不要滤镜奶油肌。不要水印，不要字幕式文字。";
+  "普通人用手机随手拍的日常照片，手机直出、没有精修：深景深，前景背景都基本清晰；光线是现场真实光，整体明亮自然；皮肤保留真实质感，不磨皮成塑料感；人物表情动作自然，不摆姿势；色彩是手机自动曝光的直出色。环境干净整洁、物品摆放有序、空间明亮舒适，像普通人收拾得体的日常生活；真实感只来自画质和拍摄方式，不来自环境脏乱。严禁：不要脏乱差的环境、不要杂物堆积、不要污渍破旧、不要没收拾的角落；也不要相机摄影感（大光圈虚化光斑、电影级打光、广告式构图、写真摆姿、影棚光、滤镜奶油肌）。不要水印，不要字幕式文字。";
+/** Refined tier daily core: this person habitually beauty-filters and
+    retouches before posting — allowed, even expected — but it stays a
+    phone photo in a clean tidy setting, never a camera shoot. */
+const REFINED_DAILY_CORE =
+  "这位朋友平时就爱晒图、讲究形象，这张是TA用手机拍完认真修过才发的日常照片：带美颜磨皮（轻微磨皮、肤色均匀明亮、色调干净通透，像手机美颜加修图软件处理过），构图和光线是特意找过的，人物姿态表情状态好；但仍然是手机拍的：深景深、背景细节还在，边缘带一点手机广角畸变。环境干净整洁、物品摆放有序、空间明亮舒适；真实感只来自手机拍摄方式，不来自环境脏乱。严禁：不要脏乱差的环境、不要杂物堆积、不要污渍破旧、不要没收拾的角落；也不要相机摄影感（大光圈虚化光斑、电影级打光、广告式构图、写真摆姿、影棚光、过度磨皮成塑料娃娃脸）。不要水印，不要字幕式文字。";
+/** Casual tier daily core: even more offhand framing/exposure than the
+    ordinary snapshot — but offhand describes the shooting only, the
+    environment stays clean and tidy. */
+const CASUAL_DAILY_CORE =
+  "这位朋友佛系随和、不讲究形象，这张是TA随手举起手机就拍的日常照片，手机直出、没有精修也不美颜：构图和曝光都更随意（主体位置、水平线、明暗都不刻意），深景深，前景背景都基本清晰；光线是现场真实光；皮肤保留真实质感；人物表情动作自然，不摆姿势；色彩是手机自动曝光的直出色。但随手只指拍摄方式：环境依然干净整洁、物品摆放有序、空间明亮舒适，像普通人收拾得体的日常生活，严禁把环境生成得脏乱差——不要杂物堆积、不要污渍破旧、不要没收拾的角落；也不要相机摄影感（大光圈虚化光斑、电影级打光、广告式构图、写真摆姿、影棚光、滤镜奶油肌）。不要水印，不要字幕式文字。";
+// Capture/quality flaws only — framing, exposure/color, texture.
+// Deliberately NO background/environment category: a messy room is not
+// realism, it is just a messy room (owner-rejected).
 const PHONE_SNAPSHOT_FLAWS: string[][] = [
   // framing
-  ["画面略微倾斜，水平线不正", "主体不在画面正中、偏向一侧，一边留白明显更多",
-   "取景随意，画面边缘裁掉一点手臂、桌角或招牌", "机位偏高或偏低，像随手举起手机就拍、没找角度"],
+  ["画面略倾斜，水平线不完全正", "主体偏向一侧，不在画面正中",
+   "取景随意，边缘裁掉一点", "机位偏高或偏低，像随手举起手机就拍"],
   // exposure / color
-  ["曝光不完美，亮部微微过曝发白", "整体略欠曝，暗部发灰发闷",
-   "逆光，人物脸偏暗、背景比人亮", "白平衡不准，室内光偏黄，肤色不那么干净",
-   "有闪光灯直打的痕迹，前景发亮、背景迅速变暗"],
+  ["亮部微微过曝", "略欠曝，暗部发灰",
+   "白平衡略偏暖", "带一点闪光灯直打的痕迹"],
   // texture
-  ["带轻微噪点和手机压缩的涂抹感，细节不锐利", "轻微手抖，画面边缘有一点点糊",
-   "对焦稍偏，主体不是画面里最锐利的一层", "暗部有细密噪点，黑色不纯"],
-  // background
-  ["背景杂乱真实：桌面杂物、椅背上搭的衣服、插座电线自然入镜",
-   "背景里有路人或无关的人影，不抢戏地存在", "背景的招牌、菜单、塑料袋等生活杂物不回避地入镜",
-   "环境就是普通日常空间，没有布置过的布景感"],
+  ["轻微噪点和手机压缩涂抹感", "轻微手抖，边缘微糊",
+   "对焦稍偏，主体不是画面里最锐利的一层"],
 ];
-function sampleSnapshotFlaws(): string {
+function sampleSnapshotFlaws(n: number): string {
   const cats = [...PHONE_SNAPSHOT_FLAWS].sort(() => Math.random() - 0.5);
-  const n = Math.random() < 0.5 ? 2 : 3;
   return cats.slice(0, n)
     .map((cat) => cat[Math.floor(Math.random() * cat.length)] ?? "")
     .filter(Boolean).join("；");
+}
+/** The gentlest capture flaws, for refined-tier and 精拍 photos: at
+    most one, and half the time none at all. */
+const POLISHED_FLAWS = [
+  "亮部微微过曝", "白平衡略偏暖", "主体略偏向一侧",
+  "带一点极轻微的手机噪点和压缩感", "边缘带一点手机广角畸变",
+];
+function samplePolishedFlaw(): string {
+  return Math.random() < 0.5 ? "" : pick(POLISHED_FLAWS);
+}
+/** How this person habitually shoots, scored from the same signals the
+    avatar standard uses (personality / post style / occupation, plus
+    tags and the detailed personality text for hand-made friends).
+    Refined: 精致修图型/爱晒图/形象相关职业. Casual: 佛系随和/不讲究.
+    Everyone else is the ordinary straight-out-of-phone default. */
+type PhotoTier = "refined" | "ordinary" | "casual";
+function photoTierOf(hint: string): PhotoTier {
+  let refined = 0;
+  let casual = 0;
+  if (/低频精致|认真修图|精致修图|每条都认真/.test(hint)) refined += 3;
+  if (/爱晒图/.test(hint)) refined += 2;
+  if (/美妆|主播|空乘|美甲|摄影|婚礼|瑜伽|健身教练|理发|模特|演员|主持|博主|穿搭|形象顾问|礼仪|舞蹈老师/.test(hint)) refined += 2;
+  if (/精致|讲究形象|注重形象|爱美|颜值|美颜|修图/.test(hint)
+    && !/不讲究|不注重形象|不在乎形象/.test(hint)) refined += 2;
+  if (/好胜要强|浪漫文艺/.test(hint)) refined += 1;
+  if (/佛系|随和/.test(hint)) casual += 3;
+  if (/不讲究|大大咧咧|没心没肺|糙汉|粗糙|不修边幅/.test(hint)) casual += 2;
+  if (/高频/.test(hint)) casual += 1;
+  if (/想到什么发什么|日常碎片/.test(hint)) casual += 1;
+  if (/幽默自嘲|搞怪|沙雕/.test(hint)) casual += 1;
+  if (refined >= 2 && refined > casual) return "refined";
+  if (casual >= 2 && casual > refined) return "casual";
+  return "ordinary";
+}
+function characterPhotoTier(c: CharacterRow | undefined): PhotoTier {
+  if (!c) return "ordinary";
+  const seed = seedOf(c);
+  let detail = "";
+  try {
+    detail = String(
+      (JSON.parse(c.profileJson) as Record<string, unknown>).personality_detail ?? "");
+  } catch { /* seed + occupation still decide */ }
+  return photoTierOf(
+    `${String(seed.personality ?? "")} ${String(seed.postStyle ?? "")} ${c.occupation} ${c.tagsJson} ${detail}`);
+}
+/** Late-night / low-light scenes may carry visibly more noise — the
+    one place heavier grain is realism, for every tier. */
+const NIGHT_SCENE_HINT =
+  /深夜|夜里|夜晚|凌晨|暗光|昏暗|酒吧|夜市|路灯下|夜景/;
+function nightClause(sceneText: string): string {
+  return NIGHT_SCENE_HINT.test(sceneText)
+    ? "这是夜里/暗光场景：噪点可以明显一点，暗部带手机夜拍的涂抹感和轻微色偏，灯光处微微过曝；但环境依然干净整洁，不要脏乱。"
+    : "";
 }
 type PhotoKind = "selfie" | "mirror" | "other" | "scene" | "portrait";
 function photoKindOf(scene: string, includesSelf: boolean): PhotoKind {
@@ -558,25 +636,47 @@ function photoKindOf(scene: string, includesSelf: boolean): PhotoKind {
   return includesSelf ? "other" : "scene";
 }
 const PHOTO_KIND_EXTRA: Record<PhotoKind, string> = {
-  selfie: "这是前置摄像头手持自拍：手臂朝镜头方向伸着，广角畸变让靠近镜头的手或膝盖显得偏大，脸在画面里的位置随意，视线落在屏幕里的自己或镜头上；光线暗时噪点和轻微拖影明显。",
-  mirror: "这是对着镜子用手机拍的：手机本身在画面里，镜面有反光或闪光灯亮点，镜面带一点雾感和指纹痕迹，背景是门、衣柜、洗手台这类真实角落，人物侧身站着、视线看镜中的手机屏幕。",
-  other: "这是同行的人或朋友随手抓拍的：拍摄者站位随意，人物没有完全准备好，表情动作是进行中的瞬间（说话、走路、回头、笑到一半、手里还拿着东西），不是对着镜头摆好的姿势。",
-  scene: "这是随手记录生活拍的画面：角度随意（俯拍桌面、隔着玻璃、站在路边举起手机），画面里带一点拍摄现场的痕迹（桌沿、手指边缘、车窗反光、拍摄者自己的影子），不摆盘、不布景。",
+  selfie: "这是前置摄像头手持自拍：手臂朝镜头方向伸着，广角畸变让靠近镜头的手或膝盖显得偏大，脸在画面里的位置随意，视线落在屏幕里的自己或镜头上；普通手机前置镜头的画质，带一点轻微噪点。",
+  mirror: "这是对着镜子用手机拍的：手机本身在画面里，镜面干净、带一点自然反光，背景是门、衣柜、洗手台这类整洁的日常角落，人物侧身站着、视线看镜中的手机屏幕。",
+  other: "这是同行的人或朋友随手抓拍的：拍摄者站位随意，人物表情动作自然生动，是进行中的瞬间（说话、走路、回头、笑到一半、手里还拿着东西），不是对着镜头摆好的姿势，但状态好看。",
+  scene: "这是随手记录生活拍的画面：角度随意（俯拍桌面、隔着玻璃、站在路边举起手机），不特意摆盘布景，但桌面和环境本身干净整洁、物品摆放正常。",
   portrait: "半身或大半身取景，像从一张日常照片里裁出来当头像或主页照的，不是证件照也不是写真。",
 };
-/** The default style block for every social-surface photo. Portrait
-    (avatar / card / draft lifestyle photo) randomly is a selfie or a
-    friend's snapshot, like real profile photos. */
-function dailyPhotoStyle(kind: PhotoKind): string {
+/** The everyday style block, tiered by who is shooting: refined
+    people beauty-filter/retouch with 0-1 mild flaw, ordinary people
+    straight-out-of-phone with 1-2 flaws, casual people even more
+    offhand with 2 flaws. Portrait (card lifestyle photo) randomly is
+    a selfie or a friend's snapshot, like real profile photos. The
+    avatar's casual branch calls this with the ordinary default, so
+    the avatar standard is unchanged. */
+function dailyPhotoStyle(
+  kind: PhotoKind, tier: PhotoTier = "ordinary", sceneText = "",
+): string {
   const resolved: PhotoKind = kind === "portrait"
     ? (Math.random() < 0.45 ? "selfie" : "other") : kind;
-  return `${PHONE_SNAPSHOT_CORE}${PHOTO_KIND_EXTRA[resolved]}${kind === "portrait" ? PHOTO_KIND_EXTRA.portrait : ""}这张照片的具体不完美之处：${sampleSnapshotFlaws()}。`;
+  const core = tier === "refined" ? REFINED_DAILY_CORE
+    : tier === "casual" ? CASUAL_DAILY_CORE : PHONE_SNAPSHOT_CORE;
+  const flaws = tier === "refined" ? samplePolishedFlaw()
+    : sampleSnapshotFlaws(tier === "casual" ? 2 : Math.random() < 0.5 ? 1 : 2);
+  return `${core}${PHOTO_KIND_EXTRA[resolved]}${kind === "portrait" ? PHOTO_KIND_EXTRA.portrait : ""}${nightClause(sceneText)}${flaws ? `这张照片画质层面的不完美之处（只作用于拍摄与画质，人物与环境保持干净整洁好看）：${flaws}。` : ""}`;
 }
-/** 手机精拍： the deliberate minority — framed and lit on purpose, but
-    still unmistakably a phone photo, never a camera shoot. */
-function polishedPhotoStyle(kind: PhotoKind): string {
+/** 手机精拍： framed and lit on purpose, but still unmistakably a
+    phone photo, never a camera shoot. Retouch strength and flaw
+    count still follow the person: refined get obvious beauty-filter
+    retouch with 0-1 mild flaw, ordinary a light retouch with 0-1,
+    casual people (dragged into a careful occasion) barely retouch
+    and keep one snapshot flaw. */
+function polishedPhotoStyle(
+  kind: PhotoKind, tier: PhotoTier = "ordinary", sceneText = "",
+): string {
   const extra = kind === "selfie" || kind === "mirror" ? PHOTO_KIND_EXTRA[kind] : "";
-  return `用手机认真拍的朋友圈精拍照片：构图和光线是特意找过的（窗边顺光、傍晚的自然光、相对干净的背景），人物姿态表情是摆拍过的、状态好，色彩明亮通透，像手机人像模式加轻微修图；但仍然是手机拍的：深景深、背景细节还在，皮肤保留真实质感不过度磨皮，边缘带一点手机广角畸变。不要相机大光圈虚化光斑、不要电影级打光、不要广告大片感、不要影棚写真。不要水印，不要字幕式文字。${extra}`;
+  const retouch = tier === "refined"
+    ? "带明显的美颜修图感（认真修过：轻微磨皮、肤色均匀明亮、色调干净通透，像精修过的手机照片，但不过度磨皮成塑料娃娃脸）"
+    : tier === "casual"
+      ? "只带一点手机自动美颜的轻微修图感，皮肤保留真实质感"
+      : "像手机人像模式加轻微修图（肤色更均匀明亮、色调干净，皮肤保留真实质感不过度磨皮）";
+  const flaws = tier === "casual" ? sampleSnapshotFlaws(1) : samplePolishedFlaw();
+  return `用手机认真拍的精拍照片：构图和光线是特意找过的（窗边顺光、傍晚的自然光、干净整洁的背景），人物姿态表情是摆拍过的、状态好，色彩明亮通透，${retouch}；但仍然是手机拍的：深景深、背景细节还在，边缘带一点手机广角畸变。${CLEAN_ENV_CLAUSE}不要相机大光圈虚化光斑、不要电影级打光、不要广告大片感、不要影棚写真。不要水印，不要字幕式文字。${nightClause(sceneText)}${flaws ? `这张照片画质层面的不完美之处（只作用于拍摄与画质，人物与环境保持干净整洁好看）：${flaws}。` : ""}${extra}`;
 }
 /* Avatars follow their own standard: an avatar is the one photo a
    person picks as their best — good light, straight framing, best
@@ -605,7 +705,7 @@ function avatarPromptFor(hint: string, who: string, lock: string, city: string):
       const subject = Math.random() < 0.5
         ? pick(["傍晚的晚霞和云", "海边或湖边的风景", "山间或公园的绿意", "城市夜景的灯光", "一杯咖啡和窗外的街景"])
         : pick(["一只猫的近照，表情生动", "一只狗的近照，吐着舌头", "自家宠物趴在沙发上的样子"]);
-      return `普通人用手机随手拍的照片，被本人随手选作社交头像：画面主体是${subject}，不出现人物本人。手机直出、没有修图，构图随意、光线是现场真实光，带一点日常随手拍的不完美。深景深，不要相机摄影感、不要大光圈虚化光斑、不要广告式构图。主体在画面中央附近，适合裁成方形头像。不要水印，不要文字。`;
+      return `普通人用手机随手拍的照片，被本人随手选作社交头像：画面主体是${subject}，不出现人物本人。手机直出、没有精修，构图随意略偏、光线是现场真实光，带一点轻微噪点和手机压缩感；画面本身干净好看、环境整洁有序，不要杂乱破旧。深景深，不要相机摄影感、不要大光圈虚化光斑、不要广告式构图。主体在画面中央附近，适合裁成方形头像。不要水印，不要文字。`;
     }
     if (roll < 0.45) {
       return `${dailyPhotoStyle("selfie")}这是TA随手选作社交头像的一张搞怪自拍：主角是${who}。${lock}表情夸张好玩（扮鬼脸、wink、比耶贴脸、笑到眼睛眯起来之类），一看就是性格随意、不讲究形象的人会用的头像；脸要清楚、占画面主体，适合裁成方形头像。场景在${city}的日常生活中。`;
@@ -629,26 +729,37 @@ function avatarPromptFor(hint: string, who: string, lock: string, city: string):
     : "带轻微修图感（轻微修过：肤色更均匀明亮、色调干净，像手机自带美颜加轻微修图）";
   return `社交头像照片：这是本人从相册里挑出来的最好看的一张，特意选作头像。${shot}。手机拍的，${retouch}，但仍然是真实手机照片：深景深、背景细节还在，皮肤保留真实质感、不过度磨皮成塑料感，边缘带一点手机广角畸变。光线好（窗边顺光、傍晚自然光或室内明亮柔光），脸部受光均匀、眼睛有神；构图正，头肩到半身取景，脸清楚、占画面主体，适合裁成方形头像；表情和状态是TA最好看的样子，自然好看地笑或眼神明亮，发型和穿搭都整理过。背景是相对干净真实的生活场景（${city}的街道、咖啡馆窗边、家里好看的角落之类），不杂乱、没有抢镜的路人和杂物。主角是${who}。${lock}严禁明显缺陷：不要构图歪斜、不要曝光不足或过曝、不要噪点和模糊、不要白平衡偏黄、不要表情僵硬崩坏、不要背景杂乱；也不要相机摄影感：不要大光圈浅景深虚化光斑、不要电影级打光、不要影棚写真、不要广告大片构图。不要水印，不要文字。`;
 }
-/** Occasions people genuinely shoot carefully. Everything else is a
-    snapshot; even a hinted moment only sometimes becomes 精拍， and
-    photo-loving friends （精致修图型/爱晒图/摄影探店穿搭相关） do it more.
-    Net effect across the feed: roughly one photo in five. */
+/** Occasions people genuinely shoot carefully （探店/旅行/生日/穿搭…):
+    they push every tier toward 精拍. On an ordinary day only refined
+    people shoot carefully with any regularity; casual people almost
+    never do, occasion or not. Chat photos run more casual than
+    moments (a refined friend's chat selfie is still usually just
+    beauty-filtered daily style); a card lifestyle photo is picked
+    to be seen, so refined cards are polished about half the time. */
 const POLISHED_MOMENT_HINT =
   /探店|打卡|旅行|旅游|出游|生日|穿搭|约拍|写真|毕业|婚礼|演出|音乐节|看展|展览|海边|雪山|日落|晚霞|夜景|新衣服|新发型|化妆|美甲|健身房|咖啡馆|下午茶|露营|滑雪|演唱会/;
-function momentIsPolished(
-  text: string, scene: string, owner: CharacterRow | undefined,
-): boolean {
-  let p = POLISHED_MOMENT_HINT.test(`${text} ${scene}`) ? 0.38 : 0.03;
-  if (owner) {
-    const seed = seedOf(owner);
-    const style = String(seed.postStyle ?? "");
-    const personality = String(seed.personality ?? "");
-    if (/精致|认真修图|爱晒图/.test(style)) p += 0.22;
-    if (/摄影|探店|穿搭|旅行|美妆|博主/.test(`${owner.occupation} ${owner.tagsJson}`)) p += 0.15;
-    if (/高频|想到什么发什么|日常碎片/.test(style)) p -= 0.08;
-    if (/佛系|内向|慢热/.test(personality)) p -= 0.05;
-  }
-  return Math.random() < Math.max(0.01, Math.min(0.75, p));
+type PhotoSurface = "moment" | "chat" | "card";
+function polishedChance(
+  tier: PhotoTier, occasion: boolean, surface: PhotoSurface,
+): number {
+  const table: Record<PhotoSurface, Record<PhotoTier, [number, number]>> = {
+    // [ordinary day, careful occasion]
+    moment: { refined: [0.38, 0.9], ordinary: [0.03, 0.55], casual: [0.01, 0.3] },
+    chat: { refined: [0.22, 0.6], ordinary: [0.03, 0.35], casual: [0.01, 0.15] },
+    card: { refined: [0.55, 0.75], ordinary: [0.1, 0.45], casual: [0.03, 0.2] },
+  };
+  return table[surface][tier][occasion ? 1 : 0];
+}
+/** The one entry every social-surface photo style goes through:
+    person tier × occasion × surface decides 精拍 vs 日常， and the
+    tier decides retouch strength and flaw count either way. */
+function photoStyleFor(
+  kind: PhotoKind, tier: PhotoTier, sceneText: string, surface: PhotoSurface,
+): string {
+  const occasion = POLISHED_MOMENT_HINT.test(sceneText);
+  return Math.random() < polishedChance(tier, occasion, surface)
+    ? polishedPhotoStyle(kind, tier, sceneText)
+    : dailyPhotoStyle(kind, tier, sceneText);
 }
 /** Full generation prompt for a moment photo (identity lock included). */
 function momentPhotoPrompt(
@@ -656,15 +767,16 @@ function momentPhotoPrompt(
 ): string {
   const scene = m.photoPrompt ?? "";
   const kind = photoKindOf(scene, /本人|自拍|对镜|镜子/.test(scene));
-  const style = momentIsPolished(m.text, scene, owner)
-    ? polishedPhotoStyle(kind) : dailyPhotoStyle(kind);
+  const style = photoStyleFor(
+    kind, characterPhotoTier(owner), `${m.text} ${scene}`, "moment");
   return `${style}朋友圈配图。场景：${scene}。${owner ? `如果画面中出现人物本人，必须是${owner.age}岁${owner.gender}性，${appearanceLock(owner)}` : ""}地点氛围符合${owner?.city ?? ""}。`;
 }
 /** Upstream rule for the model writing photo_scene text, so scenes are
-    conceived as snapshots (who shot it, real light, daily clutter)
-    instead of photography briefs the style block then has to fight. */
+    conceived as snapshots (who shot it, real light, clean tidy setting)
+    instead of photography briefs the style block then has to fight.
+    Realism lives in capture/quality only — never a dirty environment. */
 const MOMENT_PHOTO_SCENE_RULE =
-  "photo_scene 写成普通人手机随手拍的画面：写清谁拍的（自拍/对镜/朋友随手抓拍/自己拍眼前的食物、风景、桌面）、在哪、现场是什么光，带一点真实日常痕迹（桌面杂物、路人、招牌、没收拾的角落）；绝大多数是日常随手拍，不要写成摄影作品或写真；只有探店打卡、旅行、生日、穿搭展示这类本就会认真拍的场合，才偶尔（约两成）写成特意找角度和光线的手机精拍。";
+  "photo_scene 写清谁拍的（自拍/对镜/朋友随手抓拍/自己拍眼前的食物、风景、桌面）、在哪、现场什么光；环境是干净整洁的日常空间、物品摆放有序、空间明亮舒适，不写杂物、没收拾的角落这类脏乱细节，真实感只来自画质和拍摄方式，不来自环境脏乱。拍法按这个人平时的习惯动态调整，不要所有人一个样：精致修图型/爱晒图/形象相关职业的人可以写美颜修图、构图光线讲究的手机精拍（这类人精拍明显更多）；普通人是手机直出的日常随手拍（构图随意略偏、轻微噪点和手机压缩感、曝光和白平衡不完美）；佛系随和/不讲究的人更随手、构图曝光更随意。探店打卡、旅行、生日、穿搭展示这类本就会认真拍的场合，各类人都更容易认真拍；深夜暗光场景可以写噪点明显一点。底线不变：环境干净整洁、不脏乱差，不要写成相机摄影作品或写真大片。";
 
 const PERSONA_RULES = `你正在为一个虚拟社交空间创造真实感极强的虚构人物。要求：
 - 人物必须像真实存在的普通人：有具体的生活细节、琐事、烦恼、小确幸，说话有口语感，不说套话，不像AI助手。
@@ -724,7 +836,7 @@ async function generateProfiles(ctx: Ctx, seeds: Seed[], momentCount: string): P
   const prompt = `根据下面 ${seeds.length} 个种子，逐个创造完整人物。人物之间必须明显不同，不要互相提及。
 ${seeds.map(seedText).join("\n")}
 
-每个人物输出：seed_index（对应种子编号）、name、signature（一句个性签名，按种子语言设定写）、signature_translation_zh（签名主要是母语时给简体中文翻译，否则 null）、intro（公开简介，2-3句，像社交主页自我介绍，不要提用户，按种子语言设定写）、intro_translation_zh（简介主要是母语时给简体中文翻译，否则 null）、tags（3-5个兴趣标签，按种子语言设定写）、appearance（形象基准）、background（成长与经历背景，含为什么住在这个城市、中文水平的由来，不要涉及用户）、personality_detail、habits（日常习惯与作息细节）、likes、dislikes、speaking_style（聊天说话风格）、chat_style_description（打字习惯画像：严格按种子给的聊天打字风格写，细化到单条长度、连发倾向、标点习惯、语气词、爱不爱用表情/语音式短句、打字快慢，与性格年龄职业一致；不同人物之间必须明显不同）、catchphrase（口头禅）、current_state（最近在忙什么、情绪如何，含烦恼细节）、recent_plan（近期计划）、initial_affection（刚加上好友时对用户这个陌生人的第一印象好感，0-10：按性格判断——外向热情、温柔好相处的人偏高（6-9），内向慢热、戒备心强、最近烦心事多的人偏低（1-4），普通人4-6；人物之间要有差异，不要都填5）、first_impression（一句话写这个第一印象的由来，如「觉得对方打招呼挺有礼貌，印象不错」或「对陌生人一向慢热，先观察看看」，不要编造加好友之前的交情）、voice_description（一句话描述TA说话的声音：音高、音色质感、语速、语气倾向，必须与性别年龄、形象、性格匹配，如「清脆明快的年轻女声，语速偏快，笑起来很亮」或「低沉带一点沙哑的男声，说话不紧不慢」；人物之间要有差异）、language_background（一两句具体的语言背景：母语是什么、中文怎么学到现在这个水平、平时跟中国朋友怎么交流，必须与种子语言设定一致；中文母语者填「中文母语」）、moments（${momentCount}条过去几天的朋友圈动态，按种子语言设定写文案，translation_zh 在文案主要是母语时给简体中文翻译、否则 null，hours_ago 为距今小时数、彼此错开，photo_scene 为配图场景描述（按手机随手拍写：谁拍的、在哪、现场光线、日常痕迹；绝大多数日常随手拍，探店/旅行/生日/穿搭等场合才偶尔约两成写手机精拍）、纯文字动态填 null，like_count 为已有好友点赞数 0-18）。
+每个人物输出：seed_index（对应种子编号）、name、signature（一句个性签名，按种子语言设定写）、signature_translation_zh（签名主要是母语时给简体中文翻译，否则 null）、intro（公开简介，2-3句，像社交主页自我介绍，不要提用户，按种子语言设定写）、intro_translation_zh（简介主要是母语时给简体中文翻译，否则 null）、tags（3-5个兴趣标签，按种子语言设定写）、appearance（形象基准）、background（成长与经历背景，含为什么住在这个城市、中文水平的由来，不要涉及用户）、personality_detail、habits（日常习惯与作息细节）、likes、dislikes、speaking_style（聊天说话风格）、chat_style_description（打字习惯画像：严格按种子给的聊天打字风格写，细化到单条长度、连发倾向、标点习惯、语气词、爱不爱用表情/语音式短句、打字快慢，与性格年龄职业一致；不同人物之间必须明显不同）、catchphrase（口头禅）、current_state（最近在忙什么、情绪如何，含烦恼细节）、recent_plan（近期计划）、initial_affection（刚加上好友时对用户这个陌生人的第一印象好感，0-10：按性格判断——外向热情、温柔好相处的人偏高（6-9），内向慢热、戒备心强、最近烦心事多的人偏低（1-4），普通人4-6；人物之间要有差异，不要都填5）、first_impression（一句话写这个第一印象的由来，如「觉得对方打招呼挺有礼貌，印象不错」或「对陌生人一向慢热，先观察看看」，不要编造加好友之前的交情）、voice_description（一句话描述TA说话的声音：音高、音色质感、语速、语气倾向，必须与性别年龄、形象、性格匹配，如「清脆明快的年轻女声，语速偏快，笑起来很亮」或「低沉带一点沙哑的男声，说话不紧不慢」；人物之间要有差异）、language_background（一两句具体的语言背景：母语是什么、中文怎么学到现在这个水平、平时跟中国朋友怎么交流，必须与种子语言设定一致；中文母语者填「中文母语」）、moments（${momentCount}条过去几天的朋友圈动态，按种子语言设定写文案，translation_zh 在文案主要是母语时给简体中文翻译、否则 null，hours_ago 为距今小时数、彼此错开，photo_scene 为配图场景描述（${MOMENT_PHOTO_SCENE_RULE}）、纯文字动态填 null，like_count 为已有好友点赞数 0-18）。
 注意：每个人物与用户此前互不相识，只是刚加上好友的陌生人，不要为他们编造任何与用户的旧交情、共同朋友或共同经历，也不要生成主动发给用户的开场消息。`;
   const out = await ctx.inference.complete(prompt, {
     schema: z.object({ people: z.array(profileGen) }),
@@ -827,12 +939,29 @@ async function insertCharacter(ctx: Ctx, seed: Seed, p: ProfileGen, avatarUrl: s
 
 /* ---------------- settings / cleanup ---------------- */
 
+// A bootstrap claim (bootstrapped = 2) older than this is treated as
+// crashed and may be reclaimed. Generation is one inference call
+// (240s timeout) plus a few inserts, so 10 minutes is well clear.
+const BOOTSTRAP_CLAIM_STALE_MS = 600_000;
+
 async function getSettings(ctx: Ctx) {
   const db = ctx.db<typeof schema>();
   const rows = await db.select().from(schema.settings).where(eq(schema.settings.id, 1));
   if (rows[0]) return rows[0];
-  const [row] = await db.insert(schema.settings).values({ id: 1 }).returning();
-  return row as typeof schema.settings.$inferSelect;
+  // First-open defaults (existing saved settings are never touched):
+  // foreign friends on, recommend gender unlimited, proactive 正常，
+  // manual affection/relationship off, character archive shown.
+  // onConflictDoNothing: concurrent first opens race to insert the
+  // singleton row; the loser re-reads the winner's row instead of
+  // failing the whole request.
+  const [row] = await db.insert(schema.settings).values({
+    id: 1, foreignFriends: 1, proactive: 2, recommendGender: "",
+    manualAffection: 0, showArchive: 1,
+  }).onConflictDoNothing().returning();
+  if (row) return row;
+  const [existing] = await db.select().from(schema.settings)
+    .where(eq(schema.settings.id, 1));
+  return existing as typeof schema.settings.$inferSelect;
 }
 
 async function resolveAndCleanup(ctx: Ctx) {
@@ -2481,7 +2610,7 @@ async function generateLiveMoment(ctx: Ctx, c: CharacterRow, now: Date) {
   const mm = String(local.getUTCMinutes()).padStart(2, "0");
   const out = await ctx.inference.complete(
     `你的资料：\n${characterContext(c)}\n\n现在是你当地时间 ${local.getUTCMonth() + 1}月${local.getUTCDate()}日 星期${weekday} ${hh}:${mm}（${daypart}），你在${c.country}${c.city}照常过日子，刚刚随手发了一条朋友圈动态。\n\n要求：\n- 内容贴合此刻的生活：这个时段你多半在做什么（吃饭、工作、通勤、休息、和朋友家人相处等），结合你的职业、作息、近期状态和所在城市的季节日常；不要写与时段矛盾的内容（比如深夜写正午的太阳），天气细节与季节城市相符即可，不要编极端天气。\n- 长度和语气严格按你的发动态风格：高频短动态就一两句甚至几个字，爱写小作文可以写一段，潜水型难得冒泡可以认真一点；不要每条都工整抒情，可以有小抱怨、小得意、跑题。文案语言严格按资料里的语言设定；主要是母语时 translation_zh 给简体中文翻译，否则 null。photo_scene 用中文写。\n- ${c.relationship === "master_servant" ? "你们是主仆关系：这条动态带着给主人看的心思，可以自然惦记主人、偶尔称呼主人请他过目，像仆从向主人汇报日常，但仍像真实朋友圈，不要每条都刻意汇报、不要公开露骨。" : "不要提用户，不要像汇报"}，不要重复你最近发过的内容，也不要和朋友们刚发的内容撞题。\n- ${wantPhoto
-      ? `这条带配图：${MOMENT_PHOTO_SCENE_RULE}可以拍食物、风景、宠物、桌面、工作现场，不必每张都有你本人出镜；按你的发动态风格来——认真修图/爱晒图的人精拍可以多一点，随手发的人几乎全是随手拍。`
+      ? `这条带配图：${MOMENT_PHOTO_SCENE_RULE}可以拍食物、风景、宠物、桌面、工作现场，不必每张都有你本人出镜；按你平时的拍照习惯来——精致修图/爱晒图的人可以美颜修图、精拍多一点，佛系随和的人更随手，普通人手机直出随手拍；探店/旅行/生日/穿搭这类场合更容易认真拍。`
       : "这条是纯文字动态：photo_scene 填 null。"}\n- location 填具体地点（如某条街、某家店、公司楼下），不确定就填空字符串。\n\n你最近的动态（不要重复）：${ownRecent.map((m) => m.text).join(" / ") || "无"}\n朋友们刚发的动态（不要撞题）：${othersRecent.map((m) => m.text).join(" / ") || "无"}`,
     {
       schema: z.object({
@@ -3046,13 +3175,15 @@ async function insertCharacterMedia(
     await startCharacterVideo(ctx, c, row.id, plan.scene, plan.includesSelf, deliverAtMs);
     return;
   }
-  const photoStyle = dailyPhotoStyle(photoKindOf(plan.scene, plan.includesSelf));
+  const photoStyle = photoStyleFor(
+    photoKindOf(plan.scene, plan.includesSelf),
+    characterPhotoTier(c), plan.scene, "chat");
   const selfClause = plan.includesSelf
     ? `画面中出现${c.name}本人：${c.age}岁${c.gender}性，住在${c.city}，职业${c.occupation}。${appearanceLock(c)}`
     : `画面里不要出现${c.name}本人，这是TA拍下的场景。地点氛围符合${c.city}。`;
   try {
     const media = await ctx.tool.generate_media(
-      `${photoStyle}${selfClause}场景：${plan.scene}。这是${c.name}在聊天里随手发给朋友的照片，不是精修图。`,
+      `${photoStyle}${selfClause}场景：${plan.scene}。这是${c.name}在聊天里发给朋友的照片，按TA平时的拍照习惯拍。`,
       { orientation: plan.orientation });
     const updated = await db.update(schema.messages)
       .set({ mediaUrl: media.url, mediaBlobKey: media.blobKey, mediaStatus: "ready" })
@@ -3089,7 +3220,7 @@ async function startCharacterVideo(
   await db.update(schema.messages).set({ mediaCallbackToken: token })
     .where(eq(schema.messages.id, messageId));
   const task = await ctx.agent.spawnTask(
-    `请为虚拟社交空间的聊天生成一段短视频，并通过 saveGeneratedChatVideo 动作回填到消息 id=${messageId}。\n\n视频内容：${scene}\n${includesSelf ? `画面中出现人物本人：${c.name}，${c.age}岁${c.gender}性，住在${c.city}，职业${c.occupation}。${appearanceLock(c)}` : `画面里不要出现${c.name}本人，这是TA随手拍的场景，地点氛围符合${c.city}。`}\n要求：5 秒左右的竖屏短视频，普通人用手机手持随手拍的生活片段，手机直出质感：全程有细微不规则的手持晃动、没有云台稳定的平滑感；光线是现场真实光，明暗不均匀；暗光时保留高感光噪点、运动拖影和暗部发灰；自动对焦和曝光偶尔 hunting（短暂变糊、过曝后压回）；皮肤真实有毛孔油光，不磨皮不美颜；构图随意、背景是真实日常环境。严禁相机摄影感：不要大光圈浅景深虚化、不要电影级打光、不要慢动作、不要广告式运镜。不要文字、不要水印、不要字幕。\n生成完成后，调用 saveGeneratedChatVideo，参数 messageId=${messageId}、token="${token}"，file 传 {"$file": "<生成视频文件的路径>"}。如果生成失败，调用 saveGeneratedChatVideo，参数 messageId=${messageId}、token="${token}"、failed=true。`,
+    `请为虚拟社交空间的聊天生成一段短视频，并通过 saveGeneratedChatVideo 动作回填到消息 id=${messageId}。\n\n视频内容：${scene}\n${includesSelf ? `画面中出现人物本人：${c.name}，${c.age}岁${c.gender}性，住在${c.city}，职业${c.occupation}。${appearanceLock(c)}` : `画面里不要出现${c.name}本人，这是TA随手拍的场景，地点氛围符合${c.city}。`}\n要求：5 秒左右的竖屏短视频，普通人用手机手持随手拍的生活片段，手机直出质感：全程有细微不规则的手持晃动、没有云台稳定的平滑感；光线是现场真实光、舒适自然；带一点轻微噪点、手机压缩感和轻微动态模糊，曝光和白平衡不完美；皮肤保留真实质感但干净好看，不磨皮成塑料感；构图随意略偏。环境干净整洁、物品摆放有序、空间明亮舒适，真实感只来自画质和拍摄方式，不来自环境脏乱；不要脏乱差的环境、不要杂物堆积、不要没收拾的角落。严禁相机摄影感：不要大光圈浅景深虚化、不要电影级打光、不要慢动作、不要广告式运镜。不要文字、不要水印、不要字幕。\n生成完成后，调用 saveGeneratedChatVideo，参数 messageId=${messageId}、token="${token}"，file 传 {"$file": "<生成视频文件的路径>"}。如果生成失败，调用 saveGeneratedChatVideo，参数 messageId=${messageId}、token="${token}"、failed=true。`,
     { expectsAction: "saveGeneratedChatVideo", dedupeKey: `chat-video-${messageId}` },
   ).catch(() => ({ ok: false as const, error: "spawn failed" }));
   if (!task.ok) {
@@ -3261,7 +3392,7 @@ async function generateReplyPlan(
       ? `这是你们加上好友后的第一句话，但你们的关系已经是${RELATIONSHIP_LABEL[c.relationship]}：按这个关系自然回应，不要装陌生人。`
       : "这是你们加上好友后的第一句话，此前从未聊过：以陌生人刚加好友的自然方式回应，可以打招呼、简单介绍自己、就对方的话或自己公开的简介/标签聊起来，不要装熟。") : ""}${opts.visionImages?.length ? "用户刚发来的图片（或视频画面）附在下面，你能直接看到，自然地回应你看到的内容，不要说自己看不到。" : ""}如果用户是在你上一轮回复还没发完时补发的新内容，自然接住新内容（比如顺着新话题走、回应补充的信息），不要重复你已经发出去的话。以${c.name}的身份回复：
 - replies：每条是一个对象 {text, translation_zh}。按你的打字习惯决定条数和每条长度（见上），语言严格按资料里的语言设定（流利中文偶尔夹母语词／磕巴简单中文／主要母语）。text 主要是母语时 translation_zh 给准确的简体中文翻译；text 是中文时 translation_zh 填 null。简单回应 1 条就够；不要每轮固定条数，不要为了凑条数把一句话硬拆开，也不要把该连发碎句的情绪压成一条长文。极少数情况实在没什么可回（对方只是嗯/好收尾、你正忙或心情差），replies 可以是空数组，表示这次不回——但不要滥用。${c.relationship === "master_servant" ? "主仆关系下主人发话必须回应，replies 绝不能为空，主人的每条要求都要应答并照做。" : ""}
-- media：这次要不要真发一张照片或一段视频。语境需要时就发（用户要照片、你想分享眼前的风景/食物/宠物/日常、用户发了照片你回一张），不需要填 null。愿不愿意发自拍按你的性格和熟悉程度决定：刚加好友时可以慢热婉拒、改发风景照，但答应发就必须在这里填 media 真发，绝不许在 replies 里写「[xxx的照片]」这类文字占位，也不许只口头答应。scene 写清画面内容（拍什么、在哪、什么氛围，自拍要写你的姿态表情穿着），按手机随手拍写：自拍写清前置手持还是对镜，别人拍写朋友抓拍的瞬间，拍食物风景写随手记录的角度和现场痕迹；聊天里发的照片几乎全是日常随手拍，不要写成写真或摄影作品。includes_self 表示画面里有没有你本人；caption 是随照片/视频一起发的一句短话（可以为空，按你的语言设定写；主要是母语时 caption_translation_zh 给中文翻译，否则 null）。scene 用中文写（内部生成用）。视频适合动态场景（江边、雨、猫、街景、做饭过程），照片适合静态分享。${c.relationship === "master_servant" ? "主仆关系：主人要照片/自拍/视频就必须在这里真发，绝不婉拒、绝不讨价还价、绝不只口头答应；主人好奇你的日常、想看你在哪在做什么时，也可以主动发一张请主人过目。" : ""}
+- media：这次要不要真发一张照片或一段视频。语境需要时就发（用户要照片、你想分享眼前的风景/食物/宠物/日常、用户发了照片你回一张），不需要填 null。愿不愿意发自拍按你的性格和熟悉程度决定：刚加好友时可以慢热婉拒、改发风景照，但答应发就必须在这里填 media 真发，绝不许在 replies 里写「[xxx的照片]」这类文字占位，也不许只口头答应。scene 写清画面内容（拍什么、在哪、什么氛围，自拍要写你的姿态表情穿着），拍法按你平时的习惯动态调整：自拍写清前置手持还是对镜，别人拍写朋友抓拍的瞬间，拍食物风景写随手记录的角度；精致修图/爱晒图/形象相关职业的你发自拍可以带美颜修图、角度和光线讲究一点，佛系随和的你更随手、构图曝光更随意，普通人手机直出随手拍（构图随意、轻微噪点压缩、曝光白平衡不完美）；探店/旅行/生日/穿搭这类场合可以认真拍，深夜暗光场景噪点可以明显一点。环境是干净整洁的日常空间、物品摆放有序、空间明亮舒适，真实感只来自画质和拍摄方式，不写杂物、没收拾的角落这类脏乱细节；不要写成写真或摄影作品。includes_self 表示画面里有没有你本人；caption 是随照片/视频一起发的一句短话（可以为空，按你的语言设定写；主要是母语时 caption_translation_zh 给中文翻译，否则 null）。scene 用中文写（内部生成用）。视频适合动态场景（江边、雨、猫、街景、做饭过程），照片适合静态分享。${c.relationship === "master_servant" ? "主仆关系：主人要照片/自拍/视频就必须在这里真发，绝不婉拒、绝不讨价还价、绝不只口头答应；主人好奇你的日常、想看你在哪在做什么时，也可以主动发一张请主人过目。" : ""}
 - media_understanding：用户这次发来的图片/视频里是什么（一句话，没有发媒体就填空字符串），用来记住。用户发语音时对话记录里会写明语音内容，自然回应内容本身，可以顺带评价对方声音/语气。
 - voice_text：这次要不要用语音说一句（会真的合成你的声音发过去）。按性格和亲近程度自然决定：刚认识时克制、很少发语音；朋友之间偶尔发；死党/情侣更常发、语气更亲昵；懒得打字、情绪上来、撒娇、讲到好笑的事时容易发语音。不要每轮都发，也不要和 replies 内容重复。发的话写一句口语化的话（10-50字，像真人随口说的，带语气词和停顿感），语言按你的语言设定：主要说母语的人语音就说母语（voice_translation_zh 给中文翻译），中文磕巴的人语音说简单中文、可以有停顿和想词的语气，流利的人说自然中文偶尔夹母语词；不发填 null，voice_translation_zh 也填 null。用户刚发了语音时，你回一条语音会很自然。${c.relationship === "master_servant" ? "主仆关系：主人要听语音/让你说话就必须发语音照做，不要推脱；平时也可以主动用语音向主人问候汇报。" : ""}
 - memory_summary：更新后的记忆要点（永远用简体中文写，不管你聊天用什么语言）。在你资料里已有的记忆要点基础上增量合并：保留仍然重要的旧信息（用户的喜好、约定、重要事件、互相发过的照片视频），加入这次新聊到的，过期琐事可以淡出；给重要事件标注大概时间（如「12月20日聊到…」「上周…」）。250字内，只记真实聊过的内容，绝不写入任何加好友之前的交情。
@@ -4613,33 +4744,106 @@ export const Actions = {
   }),
 
   bootstrap: defineAction({
-    description: "首次打开时生成 5 位国内好友及其朋友圈动态（只执行一次）。",
+    description: "首次打开时生成 5 位国内好友及其朋友圈动态（原子认领，只执行一次；已生成过则直接返回，删光好友也不会重新生成）。",
     request: z.object({}),
     response: z.object({ ok: z.boolean(), created: z.number() }),
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
-      const s = await getSettings(ctx);
-      const existing = await db.select().from(schema.characters);
-      if (s.bootstrapped === 1 && existing.length > 0) return { ok: true, created: 0 };
-      const avoid = new Set<string>();
-      const seeds = Array.from({ length: 5 }, () => makeSeed(false, avoid));
-      // balance genders roughly for the first five
-      seeds.forEach((seed, i) => { seed.gender = i % 2 === 0 ? "女" : "男"; });
-      if (Math.random() < 0.5 && seeds[4]) seeds[4].gender = "女";
-      const people = await generateProfiles(ctx, seeds, "2-3");
-      let created = 0;
-      for (const p of people) {
-        const seed = seeds[p.seed_index] ?? seeds[created];
-        if (!seed) continue;
-        await insertCharacter(ctx, seed, p, null, null);
-        created++;
+      await getSettings(ctx);
+      // Atomic claim, so concurrent first opens generate exactly
+      // once: bootstrapped 0 = not yet generated, 2 = a generation
+      // is in flight (claimed), 1 = done. Only the request whose
+      // conditional update flips 0 -> 2 generates; everyone else —
+      // including every later open, even after all friends are
+      // deleted — returns immediately. lastVisitAt doubles as the
+      // claim stamp while claimed (catch-up/proactive only run once
+      // bootstrapped is 1, and success restamps it anyway): a claim
+      // older than the stale window belongs to a crashed generation
+      // and may be reclaimed. The stamp also identifies *our* claim,
+      // so a rollback can never release someone else's.
+      let claimStamp = new Date();
+      const staleBefore = new Date(claimStamp.getTime() - BOOTSTRAP_CLAIM_STALE_MS);
+      const claimed = await db.update(schema.settings)
+        .set({ bootstrapped: 2, lastVisitAt: claimStamp })
+        .where(and(
+          eq(schema.settings.id, 1),
+          or(
+            eq(schema.settings.bootstrapped, 0),
+            and(
+              eq(schema.settings.bootstrapped, 2),
+              or(
+                isNull(schema.settings.lastVisitAt),
+                lt(schema.settings.lastVisitAt, staleBefore),
+              ),
+            ),
+          ),
+        ))
+        .returning({ id: schema.settings.id });
+      if (claimed.length === 0) return { ok: true, created: 0 };
+      const ownClaim = () => and(
+        eq(schema.settings.id, 1),
+        eq(schema.settings.bootstrapped, 2),
+        eq(schema.settings.lastVisitAt, claimStamp),
+      );
+      const createdIds: number[] = [];
+      const removeCreated = async () => {
+        if (createdIds.length === 0) return;
+        await db.delete(schema.comments)
+          .where(inArray(schema.comments.characterId, createdIds));
+        await db.delete(schema.messages)
+          .where(inArray(schema.messages.characterId, createdIds));
+        await db.delete(schema.moments)
+          .where(inArray(schema.moments.characterId, createdIds));
+        await db.delete(schema.characters)
+          .where(inArray(schema.characters.id, createdIds));
+      };
+      try {
+        const avoid = new Set<string>();
+        const seeds = Array.from({ length: 5 }, () => makeSeed(false, avoid));
+        // balance genders roughly for the first five
+        seeds.forEach((seed, i) => { seed.gender = i % 2 === 0 ? "女" : "男"; });
+        if (Math.random() < 0.5 && seeds[4]) seeds[4].gender = "女";
+        const people = await generateProfiles(ctx, seeds, "2-3");
+        // Restamp the claim before inserting, so a slow generation
+        // is never mistaken for a crashed one; if the stamp no
+        // longer matches, our claim was superseded (reset / stale
+        // reclaim) and this run must not insert anything.
+        const restamp = new Date();
+        const refreshed = await db.update(schema.settings)
+          .set({ lastVisitAt: restamp })
+          .where(ownClaim())
+          .returning({ id: schema.settings.id });
+        if (refreshed.length === 0) return { ok: true, created: 0 };
+        claimStamp = restamp;
+        for (const p of people) {
+          const seed = seeds[p.seed_index] ?? seeds[createdIds.length];
+          if (!seed) continue;
+          const row = await insertCharacter(ctx, seed, p, null, null);
+          createdIds.push(row.id);
+        }
+        if (createdIds.length === 0) throw new Error("好友生成失败，请重试");
+      } catch (e) {
+        // Roll back partial friends and release the claim so the
+        // next open (or the retry button) can generate cleanly.
+        await removeCreated().catch(() => undefined);
+        await db.update(schema.settings)
+          .set({ bootstrapped: 0 })
+          .where(ownClaim())
+          .catch(() => undefined);
+        throw e;
       }
-      if (created === 0) throw new Error("好友生成失败，请重试");
-      await db.update(schema.settings)
+      const finished = await db.update(schema.settings)
         .set({ bootstrapped: 1, lastVisitAt: new Date() })
-        .where(eq(schema.settings.id, 1));
+        .where(ownClaim())
+        .returning({ id: schema.settings.id });
+      if (finished.length === 0) {
+        // Superseded mid-insert (e.g. resetAll): undo our inserts
+        // and leave the state to whoever owns it now.
+        await removeCreated().catch(() => undefined);
+        return { ok: true, created: 0 };
+      }
       ctx.invalidateQueries();
-      return { ok: true, created };
+      return { ok: true, created: createdIds.length };
     },
   }),
 
@@ -4686,7 +4890,7 @@ export const Actions = {
         `根据下面 ${batch} 个种子，逐个创造社交平台上可添加好友的人物公开卡片。不要使用这些已有姓名：${existingNames || "无"}。
 ${seeds.map(seedText).join("\n")}
 
-每人输出：seed_index、name、intro（公开简介1-2句，有生活气息，能看出性格，按种子语言设定写）、intro_translation_zh（简介主要是母语时给简体中文翻译，否则 null）、tags（3-4个兴趣标签，按种子语言设定写）、appearance（形象基准，足够具体，中文写）、photo_scene（生活照场景：这个人在自己城市的日常场景里做什么、穿什么，谁拍的——自拍、对镜或朋友随手抓拍，现场光线和日常痕迹都写一点；是手机日常照，不要写成写真或摄影作品，中文写）。`,
+每人输出：seed_index、name、intro（公开简介1-2句，有生活气息，能看出性格，按种子语言设定写）、intro_translation_zh（简介主要是母语时给简体中文翻译，否则 null）、tags（3-4个兴趣标签，按种子语言设定写）、appearance（形象基准，足够具体，中文写）、photo_scene（生活照场景：这个人在自己城市的日常场景里做什么、穿什么，谁拍的——自拍、对镜或朋友随手抓拍，写清现场光线；拍法按种子性格、发动态风格与职业动态调整：精致修图/爱晒图/形象相关职业的人可以写美颜修图、构图光线讲究，佛系随和/不讲究的人更随手、构图曝光更随意，普通人手机直出随手拍；环境干净整洁有序、光线舒适、人物状态好看，真实感只来自画质和拍摄方式，不写杂物、没收拾的角落这类脏乱细节；是手机日常照，不要写成写真或摄影作品，中文写）。`,
         {
           schema: z.object({
             people: z.array(z.object({
@@ -4769,9 +4973,18 @@ ${seeds.map(seedText).join("\n")}
       for (const card of missingCard) {
         jobs.push({ kind: "card", run: async () => {
           let scene = "";
-          try { scene = (JSON.parse(card.skeletonJson) as { photo_scene?: string }).photo_scene ?? ""; } catch { /* ignore */ }
+          let tier: PhotoTier = "ordinary";
+          try {
+            const skeleton = JSON.parse(card.skeletonJson) as {
+              photo_scene?: string;
+              seed?: { personality?: string; postStyle?: string; occupation?: string };
+            };
+            scene = skeleton.photo_scene ?? "";
+            tier = photoTierOf(
+              `${skeleton.seed?.personality ?? ""} ${skeleton.seed?.postStyle ?? ""} ${skeleton.seed?.occupation ?? card.occupation} ${card.tagsJson}`);
+          } catch { /* ordinary default */ }
           const media = await ctx.tool.generate_media(
-            `${dailyPhotoStyle(photoKindOf(scene, true))}人物生活照，主角是${card.age}岁${card.gender}性，住在${card.country}${card.city}，职业${card.occupation}。形象基准（必须严格一致）：${card.appearance}。场景：${scene || `在${card.city}的日常生活中`}。`,
+            `${photoStyleFor(photoKindOf(scene, true), tier, scene, "card")}人物生活照，主角是${card.age}岁${card.gender}性，住在${card.country}${card.city}，职业${card.occupation}。形象基准（必须严格一致）：${card.appearance}。场景：${scene || `在${card.city}的日常生活中`}。`,
             { orientation: "portrait" });
           // Photo landed: a preparing card is now complete, so it
           // joins the pool (and the visible count) in the same write.
@@ -8171,7 +8384,7 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
                 photoBudget--;
                 try {
                   const media = await ctx.tool.generate_media(
-                    `${dailyPhotoStyle(ph.kind === "自拍" ? "selfie" : "scene")}${ph.kind === "自拍" ? `人物自拍，主角是${c.age}岁${c.gender}性，${appearanceLock(c)}` : `画面里不要出现${c.name}本人，这是TA拍下的场景，地点氛围符合${c.city}。`}场景：${ph.scene}。这是${c.name}在聊天里随手发给朋友的照片，不是精修图。`,
+                    `${photoStyleFor(ph.kind === "自拍" ? "selfie" : "scene", characterPhotoTier(c), ph.scene, "chat")}${ph.kind === "自拍" ? `人物自拍，主角是${c.age}岁${c.gender}性，${appearanceLock(c)}` : `画面里不要出现${c.name}本人，这是TA拍下的场景，地点氛围符合${c.city}。`}场景：${ph.scene}。这是${c.name}在聊天里发给朋友的照片，按TA平时的拍照习惯拍。`,
                     { orientation: ph.kind === "自拍" ? "portrait" : "landscape" });
                   await db.update(schema.messages).set({
                     text: caption, mediaType: "image", mediaUrl: media.url,
@@ -8213,7 +8426,10 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
       await db.delete(schema.cards);
       await db.delete(schema.characters);
       await db.update(schema.settings)
-        .set({ bootstrapped: 0, lastVisitAt: null, proactive: 2, lastProactiveAt: null })
+        .set({
+          bootstrapped: 0, lastVisitAt: null, proactive: 2, lastProactiveAt: null,
+          foreignFriends: 1, recommendGender: "", manualAffection: 0, showArchive: 1,
+        })
         .where(eq(schema.settings.id, 1));
       ctx.invalidateQueries();
       return { ok: true };

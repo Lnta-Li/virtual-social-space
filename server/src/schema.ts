@@ -2,7 +2,7 @@ import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 export const settings = sqliteTable("settings", {
   id: integer("id").primaryKey(),
-  foreignFriends: integer("foreign_friends").notNull().default(0),
+  foreignFriends: integer("foreign_friends").notNull().default(1),
   // Proactive-contact frequency: 0 关 / 1 克制 / 2 正常 / 3 热情.
   // (Was a boolean toggle; migration 0015 normalizes old 0/1 to 2.)
   proactive: integer("proactive").notNull().default(2),
@@ -10,19 +10,25 @@ export const settings = sqliteTable("settings", {
   // the while-open simulation, so friends don't all pile in.
   lastProactiveAt: integer("last_proactive_at", { mode: "timestamp_ms" }),
   // Owner cheat toggle: when on, each friend's profile page shows a
-  // manual editor for affection value + relationship type.
+  // manual editor for affection value + relationship type. Off by
+  // default on first open (immersion first; opt in via settings).
   manualAffection: integer("manual_affection").notNull().default(0),
   // Owner-only archive toggle: when on, each friend's profile page
   // shows a 查看档案 button opening the full character dossier
   // (settings doc, appearance anchor, sheet, photos, affection
-  // history, voice, memory, complete chat log). Default off so the
-  // social surface stays immersive; collaborators never see it.
-  showArchive: integer("show_archive").notNull().default(0),
+  // history, voice, memory, complete chat log). On by default for
+  // first-open; collaborators never see it.
+  showArchive: integer("show_archive").notNull().default(1),
   // New-friend recommendations only show this gender: "" = no
   // limit, "男" / "女" = only that gender in the card pool.
   // Hand-created friends are not affected.
   recommendGender: text("recommend_gender").notNull().default(""),
   nickname: text("nickname").notNull().default("我"),
+  // First-open friend generation state machine: 0 = not yet
+  // generated, 2 = generation claimed/in flight (lastVisitAt is the
+  // claim stamp), 1 = done. The bootstrap action atomically claims
+  // 0 -> 2 so concurrent first opens generate exactly once; once 1
+  // it never generates again, even if all friends are deleted.
   bootstrapped: integer("bootstrapped").notNull().default(0),
   lastVisitAt: integer("last_visit_at", { mode: "timestamp_ms" }),
 });
