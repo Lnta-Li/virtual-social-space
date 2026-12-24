@@ -120,6 +120,13 @@
       "when": 1798041730004,
       "tag": "0017_friend_batch_size_setting",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1798068105698,
+      "tag": "0018_shared_memories",
+      "breakpoints": true
     }
   ]
 }

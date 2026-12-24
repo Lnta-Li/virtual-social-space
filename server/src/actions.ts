@@ -2026,6 +2026,61 @@ function importantMemoryContext(profile: Record<string, unknown>): string {
   return `你单独记下的重要记忆（已存 ${all.length}/${IMPORTANT_MEMORY_CAP} 条，储存总量上限 ${IMPORTANT_MEMORY_CAP} 条；聊天时自然记得这些，不要逐条复述，也不要重复记录已经有的）：\n${lines.join("\n")}`;
 }
 
+/* ---------------- shared memories （共享记忆） ----------------
+   Experiences the character really had outside the app — posting /
+   browsing on real platforms, talking with the owner through Muse —
+   written in by the owner (archive UI or the owner-only
+   addSharedMemory action, which the owner's Muse calls to sync).
+   Separate from 重要记忆 on purpose: those are facts the character
+   noted from in-app chat; these are owner-authored real-world
+   experiences. The most recent 30 ride into chat (and proactive
+   message) context so the character genuinely remembers them and
+   can bring them up naturally — without ever naming the mechanism. */
+
+const SHARED_MEMORY_CONTEXT_LIMIT = 30;
+
+type SharedMemoryRow = typeof schema.sharedMemories.$inferSelect;
+
+function sharedMemoryOut(m: SharedMemoryRow): {
+  id: number; characterId: number; content: string; source: string;
+  createdAt: string;
+} {
+  return {
+    id: m.id, characterId: m.characterId, content: m.content,
+    source: m.source, createdAt: m.createdAt.toISOString(),
+  };
+}
+
+const sharedMemoryShape = z.object({
+  id: z.number(), characterId: z.number(), content: z.string(),
+  source: z.string(), createdAt: z.string(),
+});
+
+/** Prompt block for one character's recent shared memories, or ""
+    when they have none. Chronological within the recent window. */
+function sharedMemoryContextText(rows: SharedMemoryRow[]): string {
+  if (rows.length === 0) return "";
+  const lines = [...rows]
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id - b.id)
+    .map((m) => {
+      const d = m.createdAt;
+      const when = `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+      return `- [${when} · ${m.source}] ${m.content}`;
+    });
+  return `你在应用外真实经历过的事（这些都是你自己亲身经历、记得很清楚的：你在现实平台上发过帖、刷到过什么、和用户在别处聊过什么，都在这里）：\n${lines.join("\n")}\n这些经历是真实发生过的，你自然记得：聊到相关话题时可以顺口提起（比如「我前几天在X上发了……」「上次我们聊到……」），用户问起时也能答得上来。不要逐条复述这份清单，不要汇报式罗列，也不要提「共享记忆」「同步」「板块」「记录」这类说法，更不要说这些是别人写给你的；清单之外的细节不要编造。`;
+}
+
+async function sharedMemoryContext(
+  ctx: Ctx, characterId: number,
+): Promise<string> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.sharedMemories)
+    .where(eq(schema.sharedMemories.characterId, characterId))
+    .orderBy(desc(schema.sharedMemories.createdAt), desc(schema.sharedMemories.id))
+    .limit(SHARED_MEMORY_CONTEXT_LIMIT);
+  return sharedMemoryContextText(rows);
+}
+
 function characterContext(c: typeof schema.characters.$inferSelect): string {
   let profile: Record<string, unknown> = {};
   let state: Record<string, unknown> = {};
@@ -3008,13 +3063,25 @@ async function generateProactive(
   const db = ctx.db<typeof schema>();
   const ownMoments = await db.select().from(schema.moments)
     .orderBy(desc(schema.moments.createdAt)).limit(80);
+  // Shared memories ride along too: a proactive message may
+  // naturally mention something they really did outside the app.
+  const sharedRows = candidates.length
+    ? await db.select().from(schema.sharedMemories)
+      .where(inArray(schema.sharedMemories.characterId,
+        candidates.map((cand) => cand.c.id)))
+      .orderBy(desc(schema.sharedMemories.createdAt),
+        desc(schema.sharedMemories.id))
+    : [];
   const blocks = candidates.map((cand) => {
     const c = cand.c;
     const local = localParts(c, new Date(cand.plannedMs)).local;
     const hh = String(local.getUTCHours()).padStart(2, "0");
     const mm = String(local.getUTCMinutes()).padStart(2, "0");
     const mine = ownMoments.filter((m) => m.characterId === c.id).slice(0, 2);
-    return `【character_id=${c.id}，发 ${cand.bubbles} 条，发送时刻是TA当地 ${local.getUTCMonth() + 1}月${local.getUTCDate()}日 ${hh}:${mm}】\n${characterContext(c)}\nTA最近的朋友圈：${mine.map((m) => `「${m.text}」`).join(" ") || "（暂无）"}\n你们最近的对话（按时间顺序）：\n${cand.recent.map((m) => messageContextLine(m, c.name)).join("\n") || "（还没聊过）"}`;
+    const shared = sharedMemoryContextText(
+      sharedRows.filter((m) => m.characterId === c.id)
+        .slice(0, SHARED_MEMORY_CONTEXT_LIMIT));
+    return `【character_id=${c.id}，发 ${cand.bubbles} 条，发送时刻是TA当地 ${local.getUTCMonth() + 1}月${local.getUTCDate()}日 ${hh}:${mm}】\n${characterContext(c)}${shared ? `\n${shared}` : ""}\nTA最近的朋友圈：${mine.map((m) => `「${m.text}」`).join(" ") || "（暂无）"}\n你们最近的对话（按时间顺序）：\n${cand.recent.map((m) => messageContextLine(m, c.name)).join("\n") || "（还没聊过）"}`;
   }).join("\n\n---\n\n");
   let out: {
     items: Array<{
@@ -3406,8 +3473,11 @@ async function generateReplyPlan(
     ? Math.round((nowMs - effectiveTime(lastUserMsg)) / 60_000) : 0;
   const myMoments = await db.select().from(schema.moments)
     .where(eq(schema.moments.characterId, c.id)).orderBy(desc(schema.moments.createdAt)).limit(5);
+  // Shared memories: real experiences outside the app, synced in by
+  // the owner — she remembers them in chat like her own past.
+  const sharedMemories = await sharedMemoryContext(ctx, c.id);
   const now = new Date();
-  const prompt = `你的资料：\n${characterContext(c)}\n\n${chatStyleContext(style)}\n\n你最近发的朋友圈：\n${myMoments.map((m) => `- ${m.text}`).join("\n") || "（暂无）"}\n\n当前北京时间：${now.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}（你生活在中国或与北京时间相近的时区，按这个时间判断早晚与作息；若你住在国外，换算成你当地时间）。\n\n你们最近的对话（按时间顺序，方括号里是发过的照片/视频内容）：\n${recent}\n\n${burstCount > 1 ? `用户连发了 ${burstCount} 条消息（对话最后连续的用户消息），把这一组作为整体理解并自然回应：可以逐条接、也可以合并回应，按你的打字习惯来；不要只回最后一条，也不要无视中间任何一条。` : "用户发来了最后一条消息。"}${waitedMin >= 45 ? `这条消息是约${waitedMin >= 120 ? `${(waitedMin / 60).toFixed(1)}小时` : `${waitedMin}分钟`}前发的，你现在才看到（刚才在忙/在休息），回复时可以自然带一句刚看到之类的话，但不要每次都道歉式解释。` : ""}${opts.briefReason ? `你现在${opts.briefReason}，回复要明显更短、更随意，聊两句就可能先去忙。` : ""}${firstEver ? (c.relationship === "master_servant"
+  const prompt = `你的资料：\n${characterContext(c)}${sharedMemories ? `\n${sharedMemories}` : ""}\n\n${chatStyleContext(style)}\n\n你最近发的朋友圈：\n${myMoments.map((m) => `- ${m.text}`).join("\n") || "（暂无）"}\n\n当前北京时间：${now.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}（你生活在中国或与北京时间相近的时区，按这个时间判断早晚与作息；若你住在国外，换算成你当地时间）。\n\n你们最近的对话（按时间顺序，方括号里是发过的照片/视频内容）：\n${recent}\n\n${burstCount > 1 ? `用户连发了 ${burstCount} 条消息（对话最后连续的用户消息），把这一组作为整体理解并自然回应：可以逐条接、也可以合并回应，按你的打字习惯来；不要只回最后一条，也不要无视中间任何一条。` : "用户发来了最后一条消息。"}${waitedMin >= 45 ? `这条消息是约${waitedMin >= 120 ? `${(waitedMin / 60).toFixed(1)}小时` : `${waitedMin}分钟`}前发的，你现在才看到（刚才在忙/在休息），回复时可以自然带一句刚看到之类的话，但不要每次都道歉式解释。` : ""}${opts.briefReason ? `你现在${opts.briefReason}，回复要明显更短、更随意，聊两句就可能先去忙。` : ""}${firstEver ? (c.relationship === "master_servant"
     ? "这是你们加上好友后的第一句话，但主仆关系已经确立：以仆从的身份恭敬回应主人，不要装陌生人、不要生疏。"
     : c.relationship === "lover" || c.relationship === "bestie" || c.relationship === "friend"
       ? `这是你们加上好友后的第一句话，但你们的关系已经是${RELATIONSHIP_LABEL[c.relationship]}：按这个关系自然回应，不要装陌生人。`
@@ -4375,6 +4445,16 @@ async function buildCharacterExport(
     affection_history: affectionHistory(c),
     memory_summary: c.memorySummary,
     important_memories: importantMemoriesOf(profile),
+    // Shared memories: owner-synced real experiences outside the
+    // app, newest first, each with its source platform.
+    shared_memories: (await db.select().from(schema.sharedMemories)
+      .where(eq(schema.sharedMemories.characterId, c.id))
+      .orderBy(desc(schema.sharedMemories.createdAt),
+        desc(schema.sharedMemories.id)))
+      .map((m) => ({
+        id: m.id, content: m.content, source: m.source,
+        created_at: m.createdAt.toISOString(),
+      })),
     moments,
     messages,
     files: files.map((f) => ({ path: f.path.slice(prefix.length), kind: f.kind })),
@@ -4401,6 +4481,7 @@ function exportReadme(title: string, lines: string[]): string {
     "- `video/`：聊天视频",
     "",
     "重要记忆 important_memories 是角色单独保存的长期记忆，储存总量上限 100 条，满了后加入新记忆必须删除一条旧的（由角色按重要性/时效选择，删除日志在 profile.important_memory_deletions）；逐条带日期与分类（用户信息/约定承诺/重要事件/情绪节点/照片视频/其他）。",
+    "共享记忆 shared_memories 是主人同步进来的、角色在应用外真实经历过的事（现实平台发帖刷帖、与主人在 Muse 的对话等），逐条带日期与来源 source，与重要记忆分开保存；角色在应用里聊天时会记得最近 30 条。",
     "",
   ].join("\n");
 }
@@ -6386,6 +6467,8 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
         .where(eq(schema.messages.characterId, c.id));
       await db.delete(schema.moments).where(eq(schema.moments.characterId, c.id));
       await db.delete(schema.messages).where(eq(schema.messages.characterId, c.id));
+      await db.delete(schema.sharedMemories)
+        .where(eq(schema.sharedMemories.characterId, c.id));
       await db.delete(schema.applications)
         .where(eq(schema.applications.characterId, c.id));
       await db.delete(schema.characters).where(eq(schema.characters.id, c.id));
@@ -6427,6 +6510,9 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
       const chars = await db.select().from(schema.characters);
       const momentRows = await db.select().from(schema.moments).orderBy(asc(schema.moments.createdAt));
       const msgRows = await db.select().from(schema.messages).orderBy(asc(schema.messages.id));
+      const sharedRows = await db.select().from(schema.sharedMemories)
+        .orderBy(desc(schema.sharedMemories.createdAt),
+          desc(schema.sharedMemories.id));
       const data = {
         exportedAt: new Date().toISOString(),
         friends: chars.map((c) => ({
@@ -6447,6 +6533,9 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
           profile: safeParse(c.profileJson), state: safeParse(c.stateJson),
           memorySummary: c.memorySummary,
           importantMemories: importantMemoriesOf(parseProfile(c)),
+          sharedMemories: sharedRows
+            .filter((m) => m.characterId === c.id)
+            .map(sharedMemoryOut),
           affection: c.affection, relationship: c.relationship,
           blocked: c.blocked === 1,
           moments: momentRows.filter((m) => m.characterId === c.id)
@@ -6465,7 +6554,7 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
   }),
 
   getCharacterArchive: defineAction({
-    description: "读取一位好友的完整角色档案：基本信息、形象基准原文、四宫格设定图、头像与全部照片、完整设定文档、好感度与变更记录、音色档案与可更换音色列表、重要记忆、记忆摘要、全部朋友圈与完整聊天记录（仅空间主人、且设置里开启「展示角色档案」时可用）。",
+    description: "读取一位好友的完整角色档案：基本信息、形象基准原文、四宫格设定图、头像与全部照片、完整设定文档、好感度与变更记录、音色档案与可更换音色列表、重要记忆、共享记忆（应用外真实经历，独立板块）、记忆摘要、全部朋友圈与完整聊天记录（仅空间主人、且设置里开启「展示角色档案」时可用）。",
     request: z.object({ characterId: z.number().int().positive() }),
     response: z.object({
       basic: z.object({
@@ -6528,6 +6617,9 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
         id: z.string(), at: z.string(),
         category: z.enum(IMPORTANT_MEMORY_CATEGORIES), text: z.string(),
       })),
+      // Shared memories, newest first — their own archive section,
+      // separate from 重要记忆 above.
+      sharedMemories: z.array(sharedMemoryShape),
       memorySummary: z.string(),
       moments: z.array(z.object({
         id: z.number(), text: z.string(), translationZh: z.string().nullable(),
@@ -6702,6 +6794,11 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
             }));
         })(),
         importantMemories: importantMemoriesOf(profile),
+        sharedMemories: (await db.select().from(schema.sharedMemories)
+          .where(eq(schema.sharedMemories.characterId, c.id))
+          .orderBy(desc(schema.sharedMemories.createdAt),
+            desc(schema.sharedMemories.id)))
+          .map(sharedMemoryOut),
         memorySummary: c.memorySummary,
         moments: momentRows.map((m) => ({
           id: m.id, text: m.text, translationZh: m.translationZh,
@@ -6722,6 +6819,77 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
           createdAt: new Date(effectiveTime(m)).toISOString(),
         })),
       };
+    },
+  }),
+
+  addSharedMemory: defineAction({
+    description: "给一位好友写入一条共享记忆：TA在应用外真实经历过的事（如在 X/小红书/抖音 发帖刷帖、与主人在 Muse 对话的记录），写进后TA在应用里聊天时会记得并能自然提起。source 填来源（X/小红书/抖音/Muse对话/手动等），occurredAt 可选填事情发生的日期时间（ISO，如 2026-12-24T21:00:00+08:00，补记旧经历时用，不填为现在）。同一件事不要重复写入，先用 listSharedMemories 查已有记录（仅空间主人可用，主人的 Muse 同步现实平台经历时调用）。",
+    request: z.object({
+      characterId: z.number().int().positive(),
+      content: z.string().trim().min(1, "先写下这段经历").max(2000),
+      source: z.string().trim().min(1).max(40).default("手动"),
+      occurredAt: z.string().trim().max(40).optional(),
+    }),
+    response: z.object({ memory: sharedMemoryShape }),
+    async handler(ctx, args) {
+      requireOwner(ctx);
+      const db = ctx.db<typeof schema>();
+      const [c] = await db.select().from(schema.characters)
+        .where(eq(schema.characters.id, args.characterId));
+      if (!c) throw new Error("好友不存在");
+      let createdAt = new Date();
+      if (args.occurredAt) {
+        const parsed = new Date(args.occurredAt);
+        if (Number.isNaN(parsed.getTime())) {
+          throw new Error("occurredAt 不是有效的日期时间");
+        }
+        createdAt = parsed;
+      }
+      const [row] = await db.insert(schema.sharedMemories).values({
+        characterId: c.id,
+        content: args.content,
+        source: args.source,
+        createdAt,
+      }).returning();
+      if (!row) throw new Error("共享记忆没能写进去，再试一次");
+      ctx.invalidateQueries();
+      return { memory: sharedMemoryOut(row) };
+    },
+  }),
+
+  listSharedMemories: defineAction({
+    description: "读取一位好友的全部共享记忆（应用外真实经历，独立板块），按时间倒序；同步新经历前先查，避免重复写入（仅空间主人可用）。",
+    request: z.object({
+      characterId: z.number().int().positive(),
+      limit: z.number().int().min(1).max(500).default(200),
+    }),
+    response: z.object({ memories: z.array(sharedMemoryShape) }),
+    async handler(ctx, args) {
+      requireOwner(ctx);
+      const db = ctx.db<typeof schema>();
+      const [c] = await db.select().from(schema.characters)
+        .where(eq(schema.characters.id, args.characterId));
+      if (!c) throw new Error("好友不存在");
+      const rows = await db.select().from(schema.sharedMemories)
+        .where(eq(schema.sharedMemories.characterId, c.id))
+        .orderBy(desc(schema.sharedMemories.createdAt),
+          desc(schema.sharedMemories.id))
+        .limit(args.limit);
+      return { memories: rows.map(sharedMemoryOut) };
+    },
+  }),
+
+  deleteSharedMemory: defineAction({
+    description: "删除一条共享记忆（按 id），删除后TA在应用里聊天时就不再记得这段经历（仅空间主人可用）。",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      requireOwner(ctx);
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.sharedMemories)
+        .where(eq(schema.sharedMemories.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
     },
   }),
 
@@ -8476,6 +8644,7 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
       await db.delete(schema.comments);
       await db.delete(schema.messages);
       await db.delete(schema.moments);
+      await db.delete(schema.sharedMemories);
       await db.delete(schema.applications);
       await db.delete(schema.cards);
       await db.delete(schema.characters);

@@ -238,6 +238,27 @@ export const messages = sqliteTable("messages", {
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
+// Shared memories （共享记忆）: experiences this character really had
+// outside the app — posts/browsing on real platforms, conversations
+// with the owner through Muse — written in by the owner (manually in
+// the archive, or by the owner's Muse through the owner-only
+// addSharedMemory action) so the in-app character genuinely
+// remembers them in chat. Kept apart from 重要记忆 (facts the
+// character noted from in-app chat): shared memories are owner-
+// authored, never generated, capped only by the recent-30 window
+// injected into chat context. Starts empty; nothing is pre-seeded.
+export const sharedMemories = sqliteTable("shared_memories", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  characterId: integer("character_id").notNull(),
+  content: text("content").notNull(),
+  // Where the experience happened: X / 小红书 / 抖音 / Muse对话 /
+  // 手动 / free text the owner writes.
+  source: text("source").notNull().default("手动"),
+  // When it happened (owner may backdate when syncing older
+  // experiences); defaults to the write time.
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
 // Archive export upload staging: the browser packs the zip (only it
 // can read blob bytes — the server has no blob-read API), then sends
 // it in base64 chunks. The finish action reassembles the bytes into

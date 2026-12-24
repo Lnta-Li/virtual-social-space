@@ -5022,6 +5022,148 @@ function ImportantMemoriesBody({ memories }: {
   );
 }
 
+const SHARED_MEMORY_SOURCES = ["手动", "Muse对话", "X", "小红书", "抖音", "其他"];
+const SHARED_SOURCE_BG: Record<string, string> = {
+  "手动": "#e8ddc4", "Muse对话": "#e5c6e8", "X": "#d7dee6",
+  "小红书": "#f4b8c8", "抖音": "#b7d8b0", "其他": "#f2d98c",
+};
+
+/** 共享记忆： experiences the character really had outside the app
+    (real-platform posts/browsing, conversations with the owner
+    through Muse), synced in by the owner or the owner's Muse.
+    Its own section, apart from 重要记忆； newest first, owner can
+    add and delete entries by hand. Whatever is written here, the
+    character remembers in chat. */
+function SharedMemoriesBody({ friend, memories, toast }: {
+  friend: Friend; memories: ArchiveData["sharedMemories"];
+  toast: (m: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [draft, setDraft] = useState("");
+  const [source, setSource] = useState("手动");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [draftError, setDraftError] = useState("");
+  const invalidate = () =>
+    queryClient.invalidateQueries({ queryKey: ["archive", friend.id] });
+  const add = useMutation({
+    mutationFn: () => api.addSharedMemory({
+      characterId: friend.id, content: draft.trim(), source,
+    }),
+    onSuccess: () => {
+      setDraft("");
+      setDraftError("");
+      invalidate();
+      toast(`记下了，${friend.name}聊天时会记得这段经历`);
+    },
+    onError: (e) => toast(e instanceof Error ? e.message : "没能记下，再试一次"),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => api.deleteSharedMemory({ id }),
+    onSuccess: () => {
+      setConfirmDeleteId(null);
+      invalidate();
+      toast("这条共享记忆已经删掉");
+    },
+    onError: (e) => toast(e instanceof Error ? e.message : "没能删掉，再试一次"),
+  });
+  const submit = () => {
+    if (!draft.trim()) {
+      setDraftError("先写下这段经历，再记下来");
+      return;
+    }
+    add.mutate();
+  };
+  return (
+    <div>
+      <p className="text-sm text-[var(--dim)] font-hand leading-relaxed">
+        这里记{friend.name}在应用外真实经历过的事——在现实平台发过的帖、刷到过的内容、和你在 Muse 里聊过的事。
+        写进来以后，TA在应用里聊天时就会记得，能自然提起；和上面「重要记忆」（TA从应用内聊天里自己记下的）是分开的两本账。
+      </p>
+
+      <div className="mt-4 rounded-2xl border-2 border-dashed border-[var(--border)] bg-[var(--paper)] p-3.5">
+        <label htmlFor={`shared-memory-draft-${friend.id}`}
+          className="font-hand text-base text-[var(--accent-deep)]">
+          记一段新经历
+        </label>
+        <textarea {...FIELDS.addSharedMemory.content}
+          id={`shared-memory-draft-${friend.id}`}
+          aria-label="共享记忆内容"
+          value={draft} rows={3}
+          onChange={(e) => { setDraft(e.target.value); setDraftError(""); }}
+          placeholder="比如：今晚发了一条帖子，很多人留言，聊得很开心。"
+          className="mt-2 w-full resize-y rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-[15px] leading-relaxed outline-none focus:border-[var(--accent)]" />
+        {draftError && (
+          <p className="mt-1.5 text-sm text-[var(--stamp)] font-hand">{draftError}</p>
+        )}
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <label className="text-sm font-hand text-[var(--dim)]"
+            htmlFor={`shared-memory-source-${friend.id}`}>来源</label>
+          <select id={`shared-memory-source-${friend.id}`}
+            aria-label="共享记忆来源"
+            value={source} onChange={(e) => setSource(e.target.value)}
+            className="btn-hand bg-[var(--surface)] px-3 py-1 text-sm outline-none">
+            {SHARED_MEMORY_SOURCES.map((s) => (
+              <option key={s} value={s}>{s}</option>
+            ))}
+          </select>
+          <span className="flex-1" />
+          <button type="button" onClick={submit} disabled={add.isPending}
+            className="btn-hand bg-[var(--accent)] text-[var(--on-accent)] px-5 py-1.5 inline-flex items-center gap-1.5">
+            <Plus size={15} />{add.isPending ? "正在记下…" : "记下来"}
+          </button>
+        </div>
+      </div>
+
+      {memories.length === 0 ? (
+        <p className="mt-4 text-center text-sm text-[var(--dim)] font-hand leading-relaxed">
+          还没有共享记忆。TA在现实平台的经历、和你在 Muse 里的对话，
+          同步进来以后会出现在这里。
+        </p>
+      ) : (
+        <ul className="mt-2 divide-y divide-dashed divide-[var(--border)]">
+          {memories.map((m) => (
+            <li key={m.id} className="flex gap-2.5 py-3 last:pb-0">
+              <span className="sticker h-fit shrink-0 font-hand text-[#5b4632]"
+                style={{ background: SHARED_SOURCE_BG[m.source] ?? "#e8ddc4" }}>
+                {m.source}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">
+                  {m.content}
+                </p>
+                <p className="mt-0.5 text-xs text-[var(--dim)]">{fullDate(m.createdAt)}</p>
+              </div>
+              {confirmDeleteId === m.id ? (
+                <span className="flex shrink-0 flex-col gap-1.5">
+                  <button type="button" disabled={remove.isPending}
+                    aria-label="确认删除这条共享记忆"
+                    onClick={() => remove.mutate(m.id)}
+                    className="btn-hand bg-[var(--stamp)] px-3 py-0.5 text-sm text-white">
+                    {remove.isPending ? "删除中…" : "确认删除"}
+                  </button>
+                  <button type="button"
+                    aria-label="取消删除这条共享记忆"
+                    onClick={() => setConfirmDeleteId(null)}
+                    className="btn-hand bg-[var(--surface2)] px-3 py-0.5 text-sm">
+                    取消
+                  </button>
+                </span>
+              ) : (
+                <button type="button"
+                  aria-label={`删除这条共享记忆：${m.content.slice(0, 20)}`}
+                  onClick={() => setConfirmDeleteId(m.id)}
+                  className="btn-hand bg-[var(--surface)] w-9 h-9 flex shrink-0 items-center justify-center text-[var(--dim)]">
+                  <Trash2 size={15} />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 /** 音色档案： current fixed voice, plus owner hand-picking from the
     catalog (Mellow Saxophone included) with synthesized previews. */
 function VoiceArchiveBody({ friend, data, toast }: {
@@ -5256,6 +5398,7 @@ function ArchivePage({ friend, onClose, toast }: {
     { id: "archive-affection", label: "好感度" },
     { id: "archive-voice", label: "音色" },
     { id: "archive-important", label: "重要记忆" },
+    { id: "archive-shared", label: "共享记忆" },
     { id: "archive-memory", label: "记忆摘要" },
     { id: "archive-moments", label: "朋友圈" },
     { id: "archive-chat", label: "聊天记录" },
@@ -5375,7 +5518,7 @@ function ArchivePage({ friend, onClose, toast }: {
             load={() => api.getCharacterExportData({ characterId: friend.id })}
             toast={toast} />
           <p className="mt-2 text-sm text-[var(--dim)] leading-relaxed">
-            AI 友好压缩包：character.json（设定、重要记忆、聊天记录，媒体以相对路径引用）
+            AI 友好压缩包：character.json（设定、重要记忆、共享记忆、聊天记录，媒体以相对路径引用）
             + 设定图/头像/全部照片 + 语音 + 视频。打包后复制提示词发到 Muse 主对话框获取文件，也可以直接下载 zip。
           </p>
         </div>
@@ -5706,6 +5849,12 @@ function ArchivePage({ friend, onClose, toast }: {
             icon={<Bookmark size={19} />}
             badge={<span className="sticker bg-[var(--surface2)] font-hand shrink-0">{data.importantMemories.length} 条</span>}>
             <ImportantMemoriesBody memories={data.importantMemories} />
+          </ArchiveSection>
+
+          <ArchiveSection id="archive-shared" title="共享记忆" seed={friend.id + 12}
+            icon={<Users size={19} />}
+            badge={<span className="sticker bg-[var(--surface2)] font-hand shrink-0">{data.sharedMemories.length} 条</span>}>
+            <SharedMemoriesBody friend={friend} memories={data.sharedMemories} toast={toast} />
           </ArchiveSection>
 
           <ArchiveSection id="archive-memory" title="记忆摘要" seed={friend.id + 7}
@@ -6202,7 +6351,7 @@ function SettingsPage({ home, toast }: { home: Home; toast: (m: string) => void 
               load={() => api.getAllExportData({})}
               toast={toast} />
             <p className="mt-2 text-sm text-[var(--dim)] leading-relaxed">
-              AI 友好压缩包：每位好友一个文件夹（character.json 含设定、重要记忆、聊天记录，
+              AI 友好压缩包：每位好友一个文件夹（character.json 含设定、重要记忆、共享记忆、聊天记录，
               媒体以相对路径引用）+ 设定图/头像/全部照片 + 语音 + 视频。
               打包后复制提示词发到 Muse 主对话框获取文件，也可以直接下载 zip。
             </p>
