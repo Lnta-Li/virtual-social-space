@@ -1,11 +1,11 @@
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, bytesToBase64, fileToBase64, setFailureNoticeText } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import {
   Archive, Ban, BookHeart, Bookmark, Camera, Check, ChevronDown, ChevronLeft, ChevronRight, Clapperboard, ClipboardPaste, Coffee, Copy, Crown, Download, Eraser, ExternalLink, FileText, Heart,
-  ImagePlus, Images, Languages, MapPin, MessageCircle, Mic, Minus, NotebookPen, Plus, Package, Pause, Play, RotateCcw, ScanFace, Search, Send, Settings as SettingsIcon,
-  Sparkles, Stamp, ThumbsDown, Trash2, User, UserPlus, Users, Volume2, Wand2, X, ZoomIn, ZoomOut
+  ImagePlus, Images, Languages, MapPin, Maximize, MessageCircle, Mic, Minus, NotebookPen, Plus, Package, Pause, Play, RotateCcw, ScanFace, Search, Send, Settings as SettingsIcon,
+  Sparkles, Stamp, ThumbsDown, Trash2, User, UserPlus, Users, Volume2, VolumeX, Wand2, X, ZoomIn, ZoomOut
 } from "lucide-react";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
@@ -411,6 +411,10 @@ function PageScrollFades({ scrollRef }: {
 
 type LightboxItem = {
   id?: number; src: string; alt: string; caption?: string;
+  /** Videos play in the same preview stage as photos, with the
+      custom scrapbook player; galleries may mix both kinds. */
+  kind?: "image" | "video";
+  poster?: string | null;
   /** data-lightbox-anchor value of this photo in the page underneath,
       so closing/stepping can scroll back to exactly this photo. */
   anchor?: string;
@@ -496,6 +500,66 @@ function LightboxProvider({ children, toast }: { children: ReactNode; toast: (ms
   );
 }
 
+/** Save a photo/video to the device. On touch devices the system
+    share sheet is the reliable route into the album （选「保存图片/
+    保存视频」); on desktop it downloads a file named 角色名-日期.
+    Resolves false when the user dismissed the sheet (not a failure,
+    say nothing) or when saving failed (already toasted). */
+async function saveMediaToDevice(
+  src: string, base: string, kind: "image" | "video",
+  toast: (msg: string) => void,
+): Promise<boolean> {
+  const label = kind === "video" ? "保存视频" : "保存图片";
+  try {
+    const res = await fetch(src);
+    if (!res.ok) throw new Error(`fetch ${res.status}`);
+    const blob = await res.blob();
+    const extByType: Record<string, string> = {
+      "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp",
+      "image/gif": "gif", "image/avif": "avif",
+      "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov",
+    };
+    const ext = extByType[blob.type]
+      ?? src.split("?")[0]?.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase()
+      ?? (kind === "video" ? "mp4" : "jpg");
+    const filename = `${base}.${ext}`;
+    const file = new File([blob], filename,
+      { type: blob.type || (kind === "video" ? "video/mp4" : "image/jpeg") });
+    const nav = navigator as Navigator & {
+      canShare?: (data: { files: File[] }) => boolean;
+      share?: (data: { files: File[]; title?: string }) => Promise<void>;
+    };
+    const coarse = window.matchMedia?.("(pointer: coarse)").matches;
+    if (coarse && nav.share && nav.canShare?.({ files: [file] })) {
+      try {
+        await nav.share({ files: [file], title: filename });
+        toast(`在系统菜单里选「${label}」，就存进相册啦`);
+        return true;
+      } catch (e) {
+        if ((e as Error)?.name === "AbortError") return false;
+        // Share unavailable after all: fall through to download.
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+    toast(coarse
+      ? "开始下载了，去下载文件夹看看"
+      : `已保存为 ${filename}，去下载文件夹看看`);
+    return true;
+  } catch {
+    toast(kind === "video"
+      ? "保存没成功，检查一下网络再点一次"
+      : "保存没成功，长按图片试试，或检查一下网络再点一次");
+    return false;
+  }
+}
+
 function LightboxOverlay({ items, index, onClose, onStep, toast }: {
   items: LightboxItem[]; index: number; onClose: () => void; onStep: (dir: 1 | -1) => void;
   toast: (msg: string) => void;
@@ -506,6 +570,11 @@ function LightboxOverlay({ items, index, onClose, onStep, toast }: {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState(false);
+  // Video stage chrome (caption / close / side arrows) follows the
+  // player's own control visibility: hover or touch shows it,
+  // leaving or idling while playing fades it out of the video's way.
+  const [chromeVisible, setChromeVisible] = useState(true);
+  const playerControlsRef = useRef<{ poke: () => void; hide: () => void } | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
@@ -518,65 +587,21 @@ function LightboxOverlay({ items, index, onClose, onStep, toast }: {
   // Reset zoom/pan and load state whenever the shown photo changes.
   useEffect(() => {
     setScale(1); setOffset({ x: 0, y: 0 }); setLoaded(false); setFailed(false);
-    setSaving(false);
+    setSaving(false); setChromeVisible(true);
     pointers.current.clear(); gesture.current = null;
   }, [item.src]);
 
-  /** Save the original photo to the device. On touch devices the
-      system share sheet is the reliable route into the photo album
-      （选「保存图片」); on desktop it downloads a file named
-      角色名-日期. Long-pressing the photo itself also works — the
-      native callout menu is deliberately left enabled. */
-  const savePhoto = async () => {
+  const isVideo = item.kind === "video";
+  /** Save the original photo/video to the device (long-pressing a
+      photo also works — the native callout menu stays enabled). */
+  const saveMedia = async () => {
     if (saving || failed) return;
     setSaving(true);
-    try {
-      const res = await fetch(item.src);
-      if (!res.ok) throw new Error(`fetch ${res.status}`);
-      const blob = await res.blob();
-      const extByType: Record<string, string> = {
-        "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp",
-        "image/gif": "gif", "image/avif": "avif",
-      };
-      const ext = extByType[blob.type]
-        ?? item.src.split("?")[0]?.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase()
-        ?? "jpg";
-      const base = item.saveName
-        ?? photoSaveBase((item.caption ?? item.alt).split("·")[0]?.trim() || "照片");
-      const filename = `${base}.${ext}`;
-      const file = new File([blob], filename, { type: blob.type || "image/jpeg" });
-      const nav = navigator as Navigator & {
-        canShare?: (data: { files: File[] }) => boolean;
-        share?: (data: { files: File[]; title?: string }) => Promise<void>;
-      };
-      const coarse = window.matchMedia?.("(pointer: coarse)").matches;
-      if (coarse && nav.share && nav.canShare?.({ files: [file] })) {
-        try {
-          await nav.share({ files: [file], title: filename });
-          toast("在系统菜单里选「保存图片」，就存进相册啦");
-          return;
-        } catch (e) {
-          // User dismissed the sheet: not a failure, say nothing.
-          if ((e as Error)?.name === "AbortError") return;
-          // Share unavailable after all: fall through to download.
-        }
-      }
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-      toast(coarse
-        ? "开始下载了，去下载文件夹看看"
-        : `已保存为 ${filename}，去下载文件夹看看`);
-    } catch {
-      toast("保存没成功，长按图片试试，或检查一下网络再点一次");
-    } finally {
-      setSaving(false);
-    }
+    const base = item.saveName
+      ?? photoSaveBase((item.caption ?? item.alt).split("·")[0]?.trim()
+        || (isVideo ? "视频" : "照片"));
+    await saveMediaToDevice(item.src, base, isVideo ? "video" : "image", toast);
+    setSaving(false);
   };
 
   useEffect(() => {
@@ -706,34 +731,45 @@ function LightboxOverlay({ items, index, onClose, onStep, toast }: {
   };
 
   const navBtn = "btn-hand !border-white/50 bg-black/45 text-white w-11 h-11 flex items-center justify-center shrink-0 backdrop-blur-sm";
+  const chromeFade = `transition-opacity duration-200 ${chromeVisible ? "opacity-100" : "pointer-events-none opacity-0"}`;
   return (
-    <div role="dialog" aria-modal="true" aria-label={`大图预览：${item.alt}`}
-      className="lightbox-in fixed inset-0 z-[80] bg-black text-white flex flex-col">
-      <div className="flex items-center gap-2 px-4 pt-safe">
-        <span className="font-hand text-base pt-3 truncate flex-1">{item.caption ?? item.alt}</span>
+    <div role="dialog" aria-modal="true" aria-label={`${isVideo ? "视频预览" : "大图预览"}：${item.alt}`}
+      className={`lightbox-in fixed inset-0 z-[80] bg-black text-white flex flex-col ${isVideo && !chromeVisible ? "cursor-none" : ""}`}
+      onMouseMove={isVideo ? () => playerControlsRef.current?.poke() : undefined}
+      onMouseLeave={isVideo ? () => playerControlsRef.current?.hide() : undefined}>
+      <div className={`flex items-center gap-2 px-4 pt-safe ${isVideo ? `absolute inset-x-0 top-0 z-30 ${chromeFade}` : ""}`}>
+        <span className="font-hand text-base pt-3 truncate flex-1 [text-shadow:0_1px_8px_rgba(0,0,0,0.8)]">{item.caption ?? item.alt}</span>
         {items.length > 1 && (
           <span className="pt-3 text-sm text-white/70 shrink-0">{index + 1} / {items.length}</span>
         )}
-        <button ref={closeRef} type="button" aria-label="关闭大图" onClick={onClose}
+        <button ref={closeRef} type="button" aria-label={isVideo ? "关闭视频预览" : "关闭大图"} onClick={onClose}
           className={`${navBtn} mt-3`}><X size={20} /></button>
       </div>
 
       <div ref={stageRef}
         className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden"
-        style={{ touchAction: "none", cursor: scale > 1.01 ? "grab" : "zoom-in" }}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-        onDoubleClick={(e) => {
+        style={{ touchAction: "none", cursor: isVideo ? "default" : scale > 1.01 ? "grab" : "zoom-in" }}
+        onPointerDown={isVideo ? undefined : onPointerDown}
+        onPointerMove={isVideo ? undefined : onPointerMove}
+        onPointerUp={isVideo ? undefined : onPointerUp}
+        onPointerCancel={isVideo ? undefined : onPointerUp}
+        onDoubleClick={isVideo ? undefined : (e) => {
           if (scale > 1.01) applyScale(1);
           else applyScaleAt(2.5, e.clientX, e.clientY);
         }}
-        onWheel={(e) => applyScaleAt(scale * (e.deltaY < 0 ? 1.15 : 0.87), e.clientX, e.clientY)}>
-        {!loaded && !failed && (
+        onWheel={isVideo ? undefined
+          : (e) => applyScaleAt(scale * (e.deltaY < 0 ? 1.15 : 0.87), e.clientX, e.clientY)}>
+        {!isVideo && !loaded && !failed && (
           <p className="absolute font-hand text-lg text-white/80 pointer-events-none">照片加载中…</p>
         )}
-        {failed ? (
+        {isVideo ? (
+          <VideoPlayer key={item.src} variant="stage" autoPlay
+            src={item.src} poster={item.poster} label={item.alt}
+            saveName={item.saveName} toast={toast}
+            controlsRef={playerControlsRef}
+            onControlsVisibleChange={setChromeVisible}
+            onSwipe={items.length > 1 ? (dir) => onStep(dir) : undefined} />
+        ) : failed ? (
           <div className="text-center px-6">
             <Camera size={40} className="mx-auto text-white/60" />
             <p className="font-hand text-xl mt-3">这张照片暂时打不开</p>
@@ -755,32 +791,37 @@ function LightboxOverlay({ items, index, onClose, onStep, toast }: {
         )}
         {items.length > 1 && (
           <>
-            <button type="button" aria-label="上一张照片" onClick={() => onStep(-1)}
+            <button type="button" aria-label={isVideo ? "上一个" : "上一张照片"} onClick={() => onStep(-1)}
               onPointerDown={(e) => e.stopPropagation()}
               onPointerUp={(e) => e.stopPropagation()}
-              className={`${navBtn} absolute left-3 top-1/2 -translate-y-1/2`}><ChevronLeft size={22} /></button>
-            <button type="button" aria-label="下一张照片" onClick={() => onStep(1)}
+              className={`${navBtn} absolute left-3 top-1/2 z-30 -translate-y-1/2 ${isVideo ? chromeFade : ""}`}><ChevronLeft size={22} /></button>
+            <button type="button" aria-label={isVideo ? "下一个" : "下一张照片"} onClick={() => onStep(1)}
               onPointerDown={(e) => e.stopPropagation()}
               onPointerUp={(e) => e.stopPropagation()}
-              className={`${navBtn} absolute right-3 top-1/2 -translate-y-1/2`}><ChevronRight size={22} /></button>
+              className={`${navBtn} absolute right-3 top-1/2 z-30 -translate-y-1/2 ${isVideo ? chromeFade : ""}`}><ChevronRight size={22} /></button>
           </>
         )}
       </div>
 
-      <div className="px-4 pb-safe">
-        <div className="flex items-center justify-center gap-3 pb-4 pt-2">
-          <button type="button" aria-label="缩小照片" onClick={() => applyScale(scale / 1.4)}
-            disabled={scale <= 1.01} className={navBtn}><ZoomOut size={19} /></button>
-          <span className="text-sm text-white/80 w-12 text-center">{Math.round(scale * 100)}%</span>
-          <button type="button" aria-label="放大照片" onClick={() => applyScale(scale * 1.4)}
-            disabled={scale >= 3.99} className={navBtn}><ZoomIn size={19} /></button>
-          <button type="button" aria-label="保存图片" onClick={() => void savePhoto()}
-            disabled={saving || failed || !loaded}
-            className="btn-hand !border-white/50 bg-[var(--accent)] text-[var(--on-accent)] h-11 px-5 flex items-center gap-1.5 shrink-0 backdrop-blur-sm disabled:opacity-50">
-            <Download size={18} />{saving ? "保存中…" : "保存图片"}
-          </button>
+      {/* Video gets the full stage height: its download lives in the
+          player's own control bar, so no footer row squeezes it. */}
+      {!isVideo && (
+        <div className="px-4 pb-safe">
+          <div className="flex items-center justify-center gap-3 pb-4 pt-2">
+            <button type="button" aria-label="缩小照片" onClick={() => applyScale(scale / 1.4)}
+              disabled={scale <= 1.01} className={navBtn}><ZoomOut size={19} /></button>
+            <span className="text-sm text-white/80 w-12 text-center">{Math.round(scale * 100)}%</span>
+            <button type="button" aria-label="放大照片" onClick={() => applyScale(scale * 1.4)}
+              disabled={scale >= 3.99} className={navBtn}><ZoomIn size={19} /></button>
+            <button type="button" aria-label="保存图片"
+              onClick={() => void saveMedia()}
+              disabled={saving || failed || !loaded}
+              className="btn-hand !border-white/50 bg-[var(--accent)] text-[var(--on-accent)] h-11 px-5 flex items-center gap-1.5 shrink-0 backdrop-blur-sm disabled:opacity-50">
+              <Download size={18} />{saving ? "保存中…" : "保存图片"}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -791,6 +832,419 @@ function ZoomBadge() {
     <span aria-hidden className="absolute bottom-2 right-2 z-10 w-8 h-8 rounded-full bg-black/45 text-white flex items-center justify-center pointer-events-none backdrop-blur-sm">
       <ZoomIn size={16} />
     </span>
+  );
+}
+
+/* ---------------- custom video player （手账风播放器） ---------------- */
+
+function formatVideoTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "--:--";
+  const s = Math.floor(sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  const mm = h > 0 ? String(m).padStart(2, "0") : String(m);
+  return `${h > 0 ? `${h}:` : ""}${mm}:${String(r).padStart(2, "0")}`;
+}
+
+/**
+ * Scrapbook-styled video player used everywhere a video plays
+ * （朋友圈 / 聊天 / 档案 / 全屏预览 / 发送预览）, replacing the native
+ * controls. The inline frame follows the video's own aspect ratio
+ * (capped by maxWidth/maxHeight), so there are never black bars;
+ * the video fills the frame edge to edge. On the fullscreen stage
+ * the video keeps its original ratio and grows to the largest size
+ * that fits the window whole — never cropped.
+ *
+ * Controls (centre play/pause button + bottom bar) show on hover or
+ * touch and fade out when the pointer leaves or sits idle a few
+ * seconds while playing; paused or ended keeps them up. Inline,
+ * there is no backing card — just the round buttons and, under the
+ * time readout, a short capsule progress bar whose colour fill is
+ * the progress (no knob; still click/drag to seek). On stage the
+ * progress bar stretches long above its own button row. Tapping
+ * anywhere on the video toggles playback (a touch tap that first
+ * wakes hidden controls only wakes them); fullscreen opens the
+ * photo-preview stage, where photos and videos flip left/right.
+ */
+function VideoPlayer({ src, poster, label, saveName, toast, variant = "card",
+  maxWidth = 340, maxHeight = 480, widthCap = "100%", autoPlay = false,
+  showDownload = true, onFullscreen, onSwipe, anchor, frameClassName = "",
+  className = "", controlsRef, onControlsVisibleChange }: {
+  src: string; poster?: string | null; label: string; saveName?: string;
+  toast: (msg: string) => void;
+  variant?: "card" | "stage";
+  maxWidth?: number; maxHeight?: number;
+  /** CSS length capping the frame width (e.g. "68vw"). */
+  widthCap?: string;
+  autoPlay?: boolean; showDownload?: boolean;
+  onFullscreen?: () => void;
+  /** Stage only: horizontal swipe flips the gallery. */
+  onSwipe?: (dir: 1 | -1) => void;
+  anchor?: string; frameClassName?: string; className?: string;
+  /** Stage only: lets the lightbox poke/hide controls from its own
+      chrome areas and mirror visibility onto caption/arrows. */
+  controlsRef?: { current: { poke: () => void; hide: () => void } | null };
+  onControlsVisibleChange?: (visible: boolean) => void;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const [ratio, setRatio] = useState<number | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [current, setCurrent] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [ended, setEnded] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const controlsVisibleRef = useRef(true);
+  const idleTimer = useRef<number | null>(null);
+  const lastPointerTypeRef = useRef<string>("mouse");
+  const scrubRef = useRef(false);
+  const swipeRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickRef = useRef(false);
+
+  // The poster usually shares the video's ratio and loads first, so
+  // the frame settles at the right shape before metadata arrives.
+  useEffect(() => {
+    if (!poster) return;
+    const img = new Image();
+    img.onload = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        setRatio((prev) => prev ?? img.naturalWidth / img.naturalHeight);
+      }
+    };
+    img.src = poster;
+  }, [poster]);
+
+  useEffect(() => {
+    if (!autoPlay) return;
+    const v = videoRef.current;
+    if (!v) return;
+    v.play().catch(() => {
+      // Unmuted autoplay refused: start muted, the sound toggle
+      // in the bar turns it back on.
+      v.muted = true;
+      setMuted(true);
+      v.play().catch(() => undefined);
+    });
+  }, [autoPlay, src]);
+
+  /* --- control visibility: hover/touch shows, leave/idle hides --- */
+  const setControls = useCallback((visible: boolean) => {
+    if (controlsVisibleRef.current === visible) return;
+    controlsVisibleRef.current = visible;
+    setControlsVisible(visible);
+    onControlsVisibleChange?.(visible);
+  }, [onControlsVisibleChange]);
+
+  const clearIdle = useCallback(() => {
+    if (idleTimer.current) {
+      window.clearTimeout(idleTimer.current);
+      idleTimer.current = null;
+    }
+  }, []);
+
+  const scheduleIdleHide = useCallback(() => {
+    clearIdle();
+    idleTimer.current = window.setTimeout(() => {
+      const v = videoRef.current;
+      if (!v || v.paused || v.ended) return; // paused keeps controls up
+      if (scrubRef.current) { scheduleIdleHide(); return; }
+      // Keyboard focus inside the controls keeps them up; a mouse
+      // click's leftover focus does not.
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && rootRef.current?.contains(active)
+        && active.matches(":focus-visible")) {
+        scheduleIdleHide();
+        return;
+      }
+      setControls(false);
+    }, 2600);
+  }, [clearIdle, setControls]);
+
+  /** Show controls now and restart the idle countdown. */
+  const pokeControls = useCallback(() => {
+    setControls(true);
+    scheduleIdleHide();
+  }, [scheduleIdleHide, setControls]);
+
+  /** Pointer left: hide at once, unless paused/ended. */
+  const hideControls = useCallback(() => {
+    const v = videoRef.current;
+    if (v && !v.paused && !v.ended && !scrubRef.current) {
+      clearIdle();
+      setControls(false);
+    }
+  }, [clearIdle, setControls]);
+
+  useEffect(() => {
+    if (controlsRef) {
+      controlsRef.current = { poke: pokeControls, hide: hideControls };
+    }
+  }, [controlsRef, pokeControls, hideControls]);
+
+  useEffect(() => () => clearIdle(), [clearIdle]);
+
+  const toggle = useCallback(() => {
+    const v = videoRef.current;
+    if (!v || failed) return;
+    if (v.paused || v.ended) {
+      if (v.ended) v.currentTime = 0;
+      v.play().catch(() => undefined);
+    } else {
+      v.pause();
+    }
+  }, [failed]);
+
+  const seekToRatio = (clientX: number) => {
+    const bar = barRef.current;
+    const v = videoRef.current;
+    if (!bar || !v || !Number.isFinite(v.duration) || v.duration <= 0) return;
+    const rect = bar.getBoundingClientRect();
+    const r = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    v.currentTime = r * v.duration;
+    setCurrent(v.currentTime);
+    if (r < 1) setEnded(false);
+  };
+  const onProgressPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    scrubRef.current = true;
+    pokeControls();
+    (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+    seekToRatio(e.clientX);
+  };
+  const onProgressPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (scrubRef.current) { pokeControls(); seekToRatio(e.clientX); }
+  };
+  const onProgressPointerUp = () => {
+    scrubRef.current = false;
+    scheduleIdleHide();
+  };
+  const onProgressKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const v = videoRef.current;
+    if (!v || !Number.isFinite(v.duration)) return;
+    if (e.key === "ArrowRight") { e.preventDefault(); v.currentTime = Math.min(v.duration, v.currentTime + 5); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); v.currentTime = Math.max(0, v.currentTime - 5); }
+    else if (e.key === "Home") { e.preventDefault(); v.currentTime = 0; }
+    else if (e.key === "End") { e.preventDefault(); v.currentTime = v.duration; }
+    else return;
+    setCurrent(v.currentTime);
+  };
+
+  const download = async () => {
+    if (saving) return;
+    setSaving(true);
+    await saveMediaToDevice(src, saveName ?? "视频", "video", toast);
+    setSaving(false);
+  };
+
+  const pct = duration > 0 ? Math.max(0, Math.min(100, (current / duration) * 100)) : 0;
+  const stage = variant === "stage";
+  const frameRatio = ratio ?? 0.75;
+  const smallBtn = `btn-hand !border-[color-mix(in_srgb,var(--text)_50%,transparent)] bg-[var(--surface)]/90 text-[var(--text)] ${stage ? "w-10 h-10" : "w-8 h-8"} flex items-center justify-center shrink-0 disabled:opacity-45`;
+  const centerVisible = controlsVisible || !playing || ended;
+  const controlsFade = `transition-opacity duration-200 ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`;
+  const timeText = `${formatVideoTime(current)} / ${duration > 0 ? formatVideoTime(duration) : "--:--"}`;
+
+  const progressBar = (barClassName: string) => (
+    <div ref={barRef} role="slider" tabIndex={0} aria-label="视频进度"
+      aria-valuemin={0} aria-valuemax={Math.round(duration)}
+      aria-valuenow={Math.round(current)}
+      aria-valuetext={timeText}
+      className={`flex cursor-pointer touch-none items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${barClassName}`}
+      onPointerDown={onProgressPointerDown}
+      onPointerMove={onProgressPointerMove}
+      onPointerUp={onProgressPointerUp}
+      onPointerCancel={onProgressPointerUp}
+      onKeyDown={onProgressKey}>
+      {/* Capsule track, colour fill only — no knob. */}
+      <div className={`relative w-full overflow-hidden rounded-full bg-white/35 shadow-[0_1px_4px_rgba(0,0,0,0.45)] ${stage ? "h-2" : "h-1.5"}`}>
+        <div className="absolute bottom-0 left-0 top-0 rounded-full bg-[var(--accent)]"
+          style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+
+  const muteButton = (
+    <button type="button" data-sfx="none" disabled={failed}
+      aria-label={muted ? "打开声音" : "关闭声音"}
+      onClick={() => {
+        const v = videoRef.current;
+        if (v) { v.muted = !v.muted; setMuted(v.muted); }
+        pokeControls();
+      }}
+      className={smallBtn}>
+      {muted ? <VolumeX size={stage ? 18 : 16} /> : <Volume2 size={stage ? 18 : 16} />}
+    </button>
+  );
+  const downloadButton = showDownload ? (
+    <button type="button" data-sfx="none" disabled={saving}
+      aria-label="下载视频"
+      onClick={() => { pokeControls(); void download(); }}
+      className={smallBtn}>
+      <Download size={stage ? 18 : 16} className={saving ? "wiggle" : undefined} />
+    </button>
+  ) : null;
+
+  return (
+    <div ref={rootRef} data-lightbox-anchor={anchor}
+      className={`group select-none overflow-hidden bg-black ${stage ? `absolute inset-0 ${controlsVisible ? "" : "cursor-none"}` : "relative max-w-full cursor-pointer"} ${frameClassName} ${className}`}
+      style={stage ? undefined : {
+        aspectRatio: `${frameRatio}`,
+        width: `min(${widthCap}, ${maxWidth}px, ${Math.round(maxHeight * frameRatio)}px)`,
+      }}
+      onMouseEnter={pokeControls}
+      onMouseMove={pokeControls}
+      onMouseLeave={hideControls}
+      onFocus={pokeControls}
+      onClick={() => {
+        if (suppressClickRef.current) { suppressClickRef.current = false; return; }
+        // A touch tap on a playing video whose controls have faded
+        // only wakes the controls; the next tap toggles playback.
+        if (lastPointerTypeRef.current !== "mouse" && playing && !controlsVisibleRef.current) {
+          pokeControls();
+          return;
+        }
+        toggle();
+      }}
+      onPointerDown={(e) => {
+        lastPointerTypeRef.current = e.pointerType;
+        if (stage && onSwipe) swipeRef.current = { x: e.clientX, y: e.clientY };
+      }}
+      onPointerUp={stage && onSwipe ? (e) => {
+        const start = swipeRef.current;
+        swipeRef.current = null;
+        if (!start) return;
+        const dx = e.clientX - start.x;
+        const dy = e.clientY - start.y;
+        if (Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+          suppressClickRef.current = true;
+          onSwipe(dx < 0 ? 1 : -1);
+        }
+      } : undefined}>
+      <video ref={videoRef} src={src} poster={poster ?? undefined}
+        playsInline preload="metadata" aria-label={label}
+        className={stage
+          ? "absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 object-contain"
+          : "h-full w-full object-cover"}
+        style={stage ? {
+          // Largest box of the video's own ratio that fits the
+          // window whole: original proportion, maximized, uncropped.
+          width: `min(100%, calc(100dvh * ${frameRatio}))`,
+          height: `min(100%, calc(100vw / ${frameRatio}))`,
+        } : undefined}
+        onLoadedMetadata={(e) => {
+          const v = e.currentTarget;
+          if (v.videoWidth > 0 && v.videoHeight > 0) {
+            setRatio(v.videoWidth / v.videoHeight);
+          }
+          if (Number.isFinite(v.duration)) setDuration(v.duration);
+        }}
+        onDurationChange={(e) => {
+          if (Number.isFinite(e.currentTarget.duration)) {
+            setDuration(e.currentTarget.duration);
+          }
+        }}
+        onTimeUpdate={(e) => { if (!scrubRef.current) setCurrent(e.currentTarget.currentTime); }}
+        onPlay={() => { setPlaying(true); setEnded(false); pokeControls(); }}
+        onPause={() => { setPlaying(false); clearIdle(); setControls(true); }}
+        onEnded={() => {
+          setPlaying(false); setEnded(true); setWaiting(false);
+          clearIdle(); setControls(true);
+        }}
+        onWaiting={() => setWaiting(true)}
+        onPlaying={() => setWaiting(false)}
+        onVolumeChange={(e) => setMuted(e.currentTarget.muted)}
+        onError={() => { setFailed(true); setPlaying(false); setWaiting(false); }} />
+
+      {waiting && !failed && (
+        <span role="status" aria-label="视频加载中"
+          className="absolute left-2 top-2 z-20 sticker bg-black/55 text-white font-hand">
+          加载中…
+        </span>
+      )}
+
+      {failed ? (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-1.5 bg-black/65 px-4 text-center text-white">
+          <Clapperboard size={30} className="text-white/70" />
+          <p className="font-hand text-lg">这段视频暂时打不开</p>
+          <p className="text-xs text-white/70">可能是网络小状况，稍后再点开看看。</p>
+        </div>
+      ) : (
+        <button type="button" data-sfx="none"
+          aria-label={ended ? "重新播放视频" : playing ? "暂停视频" : "播放视频"}
+          onClick={(e) => { e.stopPropagation(); toggle(); }}
+          className={`btn-hand absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full !border-[var(--surface)] bg-[var(--accent)] text-[var(--on-accent)] shadow-[0_10px_28px_-8px_rgba(0,0,0,0.65)] transition-[opacity,scale] duration-200 ${stage ? "h-20 w-20" : "h-16 w-16"} ${centerVisible
+            ? "opacity-100"
+            : "pointer-events-none opacity-0"}`}>
+          {ended
+            ? <RotateCcw size={stage ? 34 : 28} />
+            : playing
+              ? <Pause size={stage ? 38 : 30} fill="currentColor" />
+              : <Play size={stage ? 38 : 30} fill="currentColor" className="ml-1" />}
+        </button>
+      )}
+
+      {stage ? (
+        /* Fullscreen: long progress bar on its own row, buttons and
+           time below it — no backing card, fades with the chrome. */
+        <div className={`absolute inset-x-3 bottom-3 z-20 mx-auto max-w-3xl pb-safe ${controlsFade}`}
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}>
+          {progressBar("h-7 w-full px-0.5")}
+          <div className="mt-1 flex items-center gap-2">
+            <button type="button" data-sfx="none" disabled={failed}
+              aria-label={ended ? "重新播放视频" : playing ? "暂停视频" : "播放视频"}
+              onClick={() => { pokeControls(); toggle(); }}
+              className={smallBtn}>
+              {ended
+                ? <RotateCcw size={18} />
+                : playing
+                  ? <Pause size={18} fill="currentColor" />
+                  : <Play size={18} fill="currentColor" className="ml-0.5" />}
+            </button>
+            <span className="whitespace-nowrap text-sm font-semibold tabular-nums tracking-wide text-white [text-shadow:0_1px_6px_rgba(0,0,0,0.85)]">
+              {timeText}
+            </span>
+            <span className="flex-1" />
+            {muteButton}
+            {downloadButton}
+          </div>
+        </div>
+      ) : (
+        /* Inline: no background/border card — just the buttons and,
+           under the time readout, a short capsule progress bar. */
+        <div className={`absolute inset-x-2.5 bottom-2 z-20 flex items-end justify-between gap-2 ${controlsFade}`}
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}>
+          <div className="flex flex-col gap-0.5 pb-0.5">
+            <span className="whitespace-nowrap text-xs font-semibold tabular-nums tracking-wide text-white [text-shadow:0_1px_6px_rgba(0,0,0,0.85)]">
+              {timeText}
+            </span>
+            {progressBar("h-4 w-[92px]")}
+          </div>
+          <div className="flex items-center gap-1.5">
+            {muteButton}
+            {downloadButton}
+            {onFullscreen && (
+              <button type="button" data-sfx="none"
+                aria-label="全屏播放视频"
+                onClick={() => {
+                  videoRef.current?.pause();
+                  onFullscreen();
+                }}
+                className={smallBtn}>
+                <Maximize size={16} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -973,7 +1427,31 @@ const MomentCard = memo(function MomentCard({ moment, friend, onProfile, nicknam
       <p className="mt-3 text-[15px] leading-relaxed whitespace-pre-wrap break-words">{moment.text}</p>
       <TranslationToggle translation={moment.translationZh} />
 
-      {moment.photoUrl ? (
+      {moment.videoUrl ? (
+        <figure className="polaroid mt-3 mx-auto w-fit max-w-full -rotate-1 relative">
+          <Washi seed={moment.id + 7} className="-bottom-2 left-5 z-10" rotate={3} />
+          <VideoPlayer src={moment.videoUrl} poster={moment.videoPosterUrl}
+            label={`${friend.name}分享的视频`}
+            saveName={photoSaveBase(friend.name, moment.createdAt)}
+            maxWidth={324} maxHeight={480} widthCap="calc(100vw - 88px)"
+            anchor={`moment-${moment.id}`} frameClassName="rounded-[2px]"
+            toast={toast}
+            onFullscreen={() => {
+              const items = gallery?.length ? gallery : [{
+                id: moment.id, src: moment.videoUrl!, kind: "video" as const,
+                poster: moment.videoPosterUrl,
+                alt: `${friend.name}分享的视频`,
+                caption: `${friend.name} · ${moment.location || friend.city}`,
+                anchor: `moment-${moment.id}`,
+                saveName: photoSaveBase(friend.name, moment.createdAt),
+              }];
+              lightbox.open(items, Math.max(0, items.findIndex((i) => i.id === moment.id)));
+            }} />
+          <figcaption className="font-hand text-center text-sm text-[#7a6a52] mt-1.5 h-5 truncate px-2">
+            {moment.location || friend.city} · {timeAgo(moment.createdAt)}
+          </figcaption>
+        </figure>
+      ) : moment.photoUrl ? (
         <figure className="polaroid mt-3 mx-auto max-w-[420px] -rotate-1 relative">
           {/* Tape on the polaroid's white bottom border, off the photo. */}
           <Washi seed={moment.id + 7} className="-bottom-2 left-5 z-10" rotate={3} />
@@ -1083,7 +1561,8 @@ function estimateMomentHeight(m: Moment): number {
   const lines = m.text.split("\n").reduce(
     (sum, p) => sum + Math.max(1, Math.ceil(p.length / 21)), 0);
   let h = 150 + lines * 24; // header + text + like/comment row
-  if (m.photoUrl) h += 312;
+  if (m.videoUrl) h += 540;
+  else if (m.photoUrl) h += 312;
   else if (m.photoPending) h += 258;
   if (m.comments.length > 0) {
     h += 56 + m.comments.reduce(
@@ -3684,14 +4163,21 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
     if (list && wasAtBottom) list.scrollTop = list.scrollHeight;
   }, [text, voiceMode]);
   const chatGallery: LightboxItem[] = messages
-    .filter((m) => m.mediaType === "image" && m.mediaUrl)
-    .map((m) => ({
-      id: m.id, src: m.mediaUrl!,
-      alt: m.role === "user" ? "我发的照片" : `${friend.name}发的照片`,
-      caption: m.text || m.mediaDesc || (m.role === "user" ? "我发的照片" : `${friend.name}发的照片`),
-      anchor: `message-${m.id}`,
-      saveName: photoSaveBase(m.role === "user" ? "我" : friend.name, m.createdAt),
-    }));
+    .filter((m) => (m.mediaType === "image" || m.mediaType === "video")
+      && m.mediaStatus === "ready" && m.mediaUrl)
+    .map((m) => {
+      const isVideo = m.mediaType === "video";
+      const who = m.role === "user" ? "我" : friend.name;
+      return {
+        id: m.id, src: m.mediaUrl!,
+        kind: isVideo ? "video" as const : "image" as const,
+        poster: m.mediaPosterUrl,
+        alt: `${who}发的${isVideo ? "视频" : "照片"}`,
+        caption: m.text || m.mediaDesc || `${who}发的${isVideo ? "视频" : "照片"}`,
+        anchor: `message-${m.id}`,
+        saveName: photoSaveBase(who, m.createdAt),
+      };
+    });
   const visiblePendingMine = pendingMine.filter((p) =>
     messages.filter((m) => m.role === "user" && m.text === p.text).length <= p.baseline + p.seq);
   const visiblePendingMedia = pendingMedia.filter((p) =>
@@ -3823,10 +4309,15 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
                     </button>
                   )}
                   {m.mediaType === "video" && m.mediaStatus === "ready" && m.mediaUrl && (
-                    <video src={m.mediaUrl} poster={m.mediaPosterUrl ?? undefined}
-                      controls playsInline preload="metadata"
-                      aria-label={mine ? "我发的视频" : `${friend.name}发的视频`}
-                      className="w-[260px] max-w-[68vw] max-h-[380px] rounded-2xl border-2 border-[var(--surface)] bg-black shadow-md" />
+                    <VideoPlayer src={m.mediaUrl} poster={m.mediaPosterUrl}
+                      label={mine ? "我发的视频" : `${friend.name}发的视频`}
+                      saveName={photoSaveBase(mine ? "我" : friend.name, m.createdAt)}
+                      maxWidth={260} maxHeight={380} widthCap="68vw"
+                      anchor={`message-${m.id}`}
+                      frameClassName="rounded-2xl border-2 border-[var(--surface)] shadow-md"
+                      toast={toast}
+                      onFullscreen={() => lightbox.open(chatGallery,
+                        Math.max(0, chatGallery.findIndex((g) => g.id === m.id)))} />
                   )}
                   {m.mediaType && m.mediaStatus === "pending" && (
                     <div className="w-[220px] max-w-[68vw] h-[150px] rounded-2xl border-2 border-dashed border-[var(--border)] bg-[var(--surface2)] flex flex-col items-center justify-center gap-2 text-[var(--dim)]"
@@ -3880,7 +4371,7 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
               <div className="relative opacity-80">
                 {p.mediaType === "video"
                   ? <video src={p.previewUrl} muted playsInline preload="metadata"
-                      className="w-[260px] max-w-[68vw] max-h-[380px] rounded-2xl border-2 border-[var(--surface)] bg-black shadow-md" />
+                      className="w-[260px] max-w-[68vw] max-h-[380px] rounded-2xl border-2 border-[var(--surface)] bg-black object-cover shadow-md" />
                   : <img src={p.previewUrl} alt="正在发送的照片"
                       className="w-[240px] max-w-[68vw] max-h-[320px] object-cover rounded-2xl border-2 border-[var(--surface)] shadow-md" />}
                 <span className="absolute bottom-2 left-2 sticker bg-black/55 text-white font-hand">发送中…</span>
@@ -4040,11 +4531,12 @@ function ChatPage({ friend, onClose, onOpenProfile, restore, onRestored, toast }
             <h2 className="font-hand text-xl text-center">
               {mediaDraft.mediaType === "video" ? "发一段视频" : "发一张照片"}给{friend.name}
             </h2>
-            <figure className="polaroid mt-3 -rotate-[0.5deg]">
+            <figure className={`polaroid mt-3 -rotate-[0.5deg] ${mediaDraft.mediaType === "video" ? "mx-auto w-fit max-w-full" : ""}`}>
               {mediaDraft.mediaType === "video" ? (
-                <video src={mediaDraft.previewUrl} controls playsInline preload="metadata"
-                  aria-label="要发送的视频预览"
-                  className="w-full max-h-[44dvh] rounded-[2px] bg-black object-contain" />
+                <VideoPlayer src={mediaDraft.previewUrl} label="要发送的视频预览"
+                  maxWidth={400} maxHeight={420} widthCap="calc(100vw - 72px)"
+                  showDownload={false} frameClassName="rounded-[2px]"
+                  toast={toast} />
               ) : (
                 <img src={mediaDraft.previewUrl} alt="要发送的照片预览"
                   className="w-full max-h-[44dvh] rounded-[2px] bg-[var(--surface2)] object-contain" />
@@ -4357,7 +4849,6 @@ function ProfilePage({ home, friend, onClose, onChat, onOpenArchive, toast }: {
           )}
         </div>
       </section>
-
       {home.settings.manualAffection && <AffectionEditor friend={friend} toast={toast} />}
       {friend.blocked && <ReaddForm home={home} friend={friend} toast={toast} />}
 
@@ -4374,8 +4865,11 @@ function ProfilePage({ home, friend, onClose, onChat, onOpenArchive, toast }: {
         <div className="space-y-5">
           {myMoments.map((m) => (
             <MomentCard key={m.id} moment={m} friend={friend} onProfile={() => undefined} nickname={home.settings.nickname} toast={toast}
-              gallery={myMoments.filter((x) => x.photoUrl).map((x) => ({
-                id: x.id, src: x.photoUrl!, alt: `${friend.name}分享的照片`,
+              gallery={myMoments.filter((x) => x.photoUrl || x.videoUrl).map((x) => ({
+                id: x.id, src: (x.videoUrl ?? x.photoUrl)!,
+                kind: x.videoUrl ? "video" as const : "image" as const,
+                poster: x.videoPosterUrl,
+                alt: `${friend.name}分享的${x.videoUrl ? "视频" : "照片"}`,
                 caption: `${friend.name} · ${x.location || friend.city}`,
                 anchor: `moment-${x.id}`,
                 saveName: photoSaveBase(friend.name, x.createdAt),
@@ -4754,12 +5248,12 @@ function ExportPanel({ buttonLabel, promptLabel, load, toast }: {
           </p>
           <div className="mt-2 flex gap-2">
             <input readOnly aria-label="导出提示词"
-              value={`请把虚拟社交空间里${promptLabel}的打包文件发给我，导出ID：${phase.exportId}`}
+              value={`请把「慢慢来」里${promptLabel}的打包文件发给我，导出ID：${phase.exportId}`}
               onFocus={(e) => e.target.select()}
               className="flex-1 min-w-0 rounded-full border-2 border-dashed border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm outline-none" />
             <button type="button"
               onClick={() => void copyLink(
-                `请把虚拟社交空间里${promptLabel}的打包文件发给我，导出ID：${phase.exportId}`)}
+                `请把「慢慢来」里${promptLabel}的打包文件发给我，导出ID：${phase.exportId}`)}
               aria-label="复制导出提示词"
               className="btn-hand bg-[var(--accent)] text-[var(--on-accent)] px-3.5 py-2 inline-flex items-center gap-1 text-sm shrink-0">
               <Copy size={14} />复制提示词
@@ -5447,18 +5941,27 @@ function ArchivePage({ friend, onClose, toast }: {
     anchor: `archive-photo-${p.id}`,
     saveName: photoSaveBase(friend.name, p.createdAt ?? undefined),
   }));
-  const chatImages = (data?.messages ?? []).filter(
-    (m) => m.mediaType === "image" && m.mediaStatus === "ready" && m.mediaUrl);
-  const chatGallery: LightboxItem[] = chatImages.map((m) => ({
-    src: m.mediaUrl!, alt: m.mediaDesc || (m.role === "user" ? "我发的照片" : `${friend.name}发的照片`),
+  const chatMedia = (data?.messages ?? []).filter(
+    (m) => (m.mediaType === "image" || m.mediaType === "video")
+      && m.mediaStatus === "ready" && m.mediaUrl);
+  const chatGallery: LightboxItem[] = chatMedia.map((m) => ({
+    src: m.mediaUrl!,
+    kind: m.mediaType === "video" ? "video" as const : "image" as const,
+    poster: m.mediaPosterUrl,
+    alt: m.mediaDesc || (m.role === "user"
+      ? `我发的${m.mediaType === "video" ? "视频" : "照片"}`
+      : `${friend.name}发的${m.mediaType === "video" ? "视频" : "照片"}`),
     caption: `${m.role === "user" ? "我" : friend.name} · ${fullDate(m.createdAt)}`,
     anchor: `archive-message-${m.id}`,
     saveName: photoSaveBase(m.role === "user" ? "我" : friend.name, m.createdAt),
   }));
   const momentGallery: LightboxItem[] = (data?.moments ?? [])
-    .filter((m) => m.photoUrl)
+    .filter((m) => m.photoUrl || m.videoUrl)
     .map((m) => ({
-      src: m.photoUrl!, alt: `${friend.name}分享的照片`,
+      src: (m.videoUrl ?? m.photoUrl)!,
+      kind: m.videoUrl ? "video" as const : "image" as const,
+      poster: m.videoPosterUrl,
+      alt: `${friend.name}分享的${m.videoUrl ? "视频" : "照片"}`,
       caption: `${friend.name} · ${m.location || friend.city} · ${fullDate(m.createdAt)}`,
       anchor: `archive-moment-${m.id}`,
       saveName: photoSaveBase(friend.name, m.createdAt),
@@ -5883,6 +6386,17 @@ function ArchivePage({ friend, onClose, toast }: {
                     </p>
                     <ExpandableText text={m.text} className="mt-1 text-[15px]" />
                     <TranslationToggle translation={m.translationZh} />
+                    {m.videoUrl && (
+                      <VideoPlayer src={m.videoUrl} poster={m.videoPosterUrl}
+                        label={`${friend.name}这条动态的视频`}
+                        saveName={photoSaveBase(friend.name, m.createdAt)}
+                        maxWidth={300} maxHeight={420} widthCap="calc(100vw - 96px)"
+                        anchor={`archive-moment-${m.id}`} className="mt-2"
+                        frameClassName="rounded-xl border-2 border-[var(--surface)] shadow-sm"
+                        toast={toast}
+                        onFullscreen={() => lightbox.open(momentGallery,
+                          Math.max(0, momentGallery.findIndex((g) => g.anchor === `archive-moment-${m.id}`)))} />
+                    )}
                     {m.photoUrl && (
                       <button type="button" aria-label={`查看${friend.name}这条动态的配图大图`}
                         data-lightbox-anchor={`archive-moment-${m.id}`}
@@ -5976,10 +6490,15 @@ function ArchivePage({ friend, onClose, toast }: {
                               </button>
                             )}
                             {m.mediaType === "video" && m.mediaStatus === "ready" && m.mediaUrl && (
-                              <video src={m.mediaUrl} poster={m.mediaPosterUrl ?? undefined}
-                                controls playsInline preload="metadata"
-                                aria-label={mine ? "我发的视频" : `${friend.name}发的视频`}
-                                className="max-h-[300px] w-[220px] max-w-[68vw] rounded-2xl border-2 border-[var(--surface)] bg-black shadow-sm" />
+                              <VideoPlayer src={m.mediaUrl} poster={m.mediaPosterUrl}
+                                label={mine ? "我发的视频" : `${friend.name}发的视频`}
+                                saveName={photoSaveBase(mine ? "我" : friend.name, m.createdAt)}
+                                maxWidth={220} maxHeight={300} widthCap="68vw"
+                                anchor={`archive-message-${m.id}`}
+                                frameClassName="rounded-2xl border-2 border-[var(--surface)] shadow-sm"
+                                toast={toast}
+                                onFullscreen={() => lightbox.open(chatGallery,
+                                  Math.max(0, chatGallery.findIndex((g) => g.anchor === `archive-message-${m.id}`)))} />
                             )}
                             {m.mediaType === "voice" && m.mediaStatus === "ready" && (
                               <div className={`flex max-w-[82%] items-start gap-2 rounded-2xl px-3 py-2 text-sm leading-relaxed shadow-sm sm:max-w-[70%] ${
@@ -6991,11 +7510,13 @@ export function App() {
     [data, revealedIds]);
   // Stable gallery identity for memoized moment cards.
   const feedGallery = useMemo<LightboxItem[]>(() => visibleMoments
-    .filter((x) => x.photoUrl).map((x) => {
+    .filter((x) => x.photoUrl || x.videoUrl).map((x) => {
       const f = friendById.get(x.characterId);
       return {
-        id: x.id, src: x.photoUrl!,
-        alt: `${f?.name ?? "好友"}分享的照片`,
+        id: x.id, src: (x.videoUrl ?? x.photoUrl)!,
+        kind: x.videoUrl ? "video" as const : "image" as const,
+        poster: x.videoPosterUrl,
+        alt: `${f?.name ?? "好友"}分享的${x.videoUrl ? "视频" : "照片"}`,
         caption: `${f?.name ?? "好友"} · ${x.location || f?.city || ""}`,
         anchor: `moment-${x.id}`,
         saveName: photoSaveBase(f?.name ?? "好友", x.createdAt),
@@ -7365,7 +7886,7 @@ export function App() {
       {!chatFriend && <PageScrollFades scrollRef={mainRef} />}
       <div className="mx-auto max-w-6xl h-full md:flex md:gap-6 md:px-6">
         <nav aria-label="主导航" className="hidden md:flex flex-col gap-2 w-44 shrink-0 pt-10 h-full overflow-y-auto overscroll-contain">
-          <div className="font-hand text-2xl px-3 rotate-[-1deg]">虚拟社交空间</div>
+          <div className="font-hand text-2xl px-3 rotate-[-1deg]">慢慢来</div>
           <div className="text-xs text-[var(--dim)] px-3 mb-4">一本活着的手帐 ✿</div>
           {tabs.map((t) => (
             <button key={t.key} type="button" onClick={() => goTab(t.key)}

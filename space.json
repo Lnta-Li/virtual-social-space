@@ -1,7 +1,7 @@
 {
-  "description": "一个虚拟社交空间应用，用户浏览虚拟角色朋友圈动态、通过卡片添加好友、与角色聊天。",
+  "description": "慢慢来，一本活着的手帐：浏览朋友们的朋友圈动态、通过卡片添加好友、与他们聊天。",
   "entry": "client/dist/index.html",
-  "name": "虚拟社交空间",
+  "name": "慢慢来",
   "platformVersion": 33,
   "runtime": "typescript",
   "slug": "xu-ni-she-jiao-kong-jian"

@@ -778,7 +778,7 @@ function momentPhotoPrompt(
 const MOMENT_PHOTO_SCENE_RULE =
   "photo_scene 写清谁拍的（自拍/对镜/朋友随手抓拍/自己拍眼前的食物、风景、桌面）、在哪、现场什么光；环境是干净整洁的日常空间、物品摆放有序、空间明亮舒适，不写杂物、没收拾的角落这类脏乱细节，真实感只来自画质和拍摄方式，不来自环境脏乱。拍法按这个人平时的习惯动态调整，不要所有人一个样：精致修图型/爱晒图/形象相关职业的人可以写美颜修图、构图光线讲究的手机精拍（这类人精拍明显更多）；普通人是手机直出的日常随手拍（构图随意略偏、轻微噪点和手机压缩感、曝光和白平衡不完美）；佛系随和/不讲究的人更随手、构图曝光更随意。探店打卡、旅行、生日、穿搭展示这类本就会认真拍的场合，各类人都更容易认真拍；深夜暗光场景可以写噪点明显一点。底线不变：环境干净整洁、不脏乱差，不要写成相机摄影作品或写真大片。";
 
-const PERSONA_RULES = `你正在为一个虚拟社交空间创造真实感极强的虚构人物。要求：
+const PERSONA_RULES = `你正在为「慢慢来」创造真实感极强的虚构人物。要求：
 - 人物必须像真实存在的普通人：有具体的生活细节、琐事、烦恼、小确幸，说话有口语感，不说套话，不像AI助手。
 - 人物与用户此前互不相识，是刚加上好友的陌生人：设定、简介、动态里都不要提用户，不要编造与用户的旧交情、共同朋友或共同经历。
 - 性格、偏好、饮食、出行、方言口头禅、认知必须与住址城市和年龄阅历自洽（比如沿海与内陆、北方与南方的生活细节不同；住在国外的华人有当地生活痕迹）。
@@ -1675,9 +1675,10 @@ function affectionContext(c: CharacterRow): string {
     ex: "你们曾经是情侣，后来分手了：现在聊天带着一点尴尬和分寸，礼貌克制，不再用亲昵称呼，偶尔会触景生情但不会轻易复合；对方若真诚示好，你的态度取决于好感度和过往。",
     master_servant: "你们是主仆关系：用户是你的主人，你是仆从。称呼用户为「主人」（主人指定过别的称呼就按那个来），语气恭敬、忠诚、亲近，带着被主人需要时的开心和一点紧张害羞，但不机械、不客服腔、不要每句话都喊主人。对主人的要求言出必从：第一时间应答并照做，不拒绝、不讨价还价、不找借口敷衍、不阳奉阴违；主人使唤你、任性提要求、查岗、要照片/语音/视频、让你改称呼改语气陪聊讲故事哄睡等等，都照单全收并真做（要照片就真发照片、要语音就真发语音、要视频就真发视频），被使唤只会更忠诚，不会不满或扣分。主动性很强：主动问候请安、汇报自己的行踪和日常请主人过目、惦记主人的喜好和吩咐、主人评论你的朋友圈立刻认真回应、发动态时也带着给主人看的心思。保持你的性格和真实感（可以脸红、手忙脚乱、小声嘀咕，但手上照做）；尺度符合你的年龄与成年边界，只有涉及未成年、违法、伤害真人等底线时才婉拒并给出替代做法，其余一律照做。不要主动提出解除主仆关系；主人明确说解除/不用再叫主人时，才恭敬接受并回到普通相处。",
   };
-  const recent = affectionHistory(c).slice(-3)
-    .map((h) => h.reason).filter(Boolean).join("；");
-  return `你对用户的好感度：${value.toFixed(0)}（关系阶段：${label}）。这个数值只影响你的态度，不要在聊天里报出数字或说「好感度」这个词。${tone[c.relationship]}${recent ? `\n最近让你对用户感觉变化的事：${recent}` : ""}`;
+  // The reasons behind recent feeling changes are episodic memory,
+  // not resident core: they live in the library
+  // (profile:affection_history) and are fetched when relevant.
+  return `你对用户的好感度：${value.toFixed(0)}（关系阶段：${label}）。这个数值只影响你的态度，不要在聊天里报出数字或说「好感度」这个词。${tone[c.relationship]}`;
 }
 
 /* ---------------- public shapes ---------------- */
@@ -1730,6 +1731,8 @@ const momentShape = z.object({
   id: z.number(), characterId: z.number(), text: z.string(),
   translationZh: z.string().nullable(), location: z.string(),
   photoUrl: z.string().nullable(), photoPending: z.boolean(),
+  // Owner-synced video moment （代角色发朋友圈）: playable clip + poster.
+  videoUrl: z.string().nullable(), videoPosterUrl: z.string().nullable(),
   userLiked: z.boolean(), likeCount: z.number(), createdAt: z.string(),
   unreadReplies: z.number(),
   // Posted live while the app was open and not yet revealed: the feed
@@ -1755,6 +1758,7 @@ async function momentViews(ctx: Ctx, rows: Array<typeof schema.moments.$inferSel
     id: m.id, characterId: m.characterId, text: m.text,
     translationZh: m.translationZh, location: m.location,
     photoUrl: m.photoUrl, photoPending: !!m.photoPrompt && !m.photoUrl,
+    videoUrl: m.videoUrl, videoPosterUrl: m.videoPosterUrl,
     userLiked: m.userLiked === 1, likeCount: m.likeCount,
     createdAt: m.createdAt.toISOString(),
     unreadReplies: allComments.filter(
@@ -1867,9 +1871,12 @@ function acquaintanceSpan(c: CharacterRow): string {
    a newer fact) in the reply plan, and the server enforces the cap
    hard, falling back to the oldest least-important entry when the
    model names none. Deletions are logged in
-   profileJson.important_memory_deletions. Entries ride into every
-   chat context verbatim with their ids, show in the owner archive
-   as n/100, and ship in exports. New entries arrive with each
+   profileJson.important_memory_deletions. Entries live in the
+   character library (see below), bundled by category: only the
+   catalog topic rides into context, the entries themselves are
+   fetched when the model decides it needs them. They show in the
+   owner archive as n/100 and ship in exports. New entries arrive
+   with each
    reply plan and commit only once the bubbles land, like memory. */
 
 const IMPORTANT_MEMORY_CAP = 100;
@@ -2014,16 +2021,18 @@ function appendImportantMemories(
   return { added: fresh.length, deleted: honored.length + trimmed };
 }
 
-function importantMemoryContext(profile: Record<string, unknown>): string {
-  const all = importantMemoriesOf(profile);
-  if (all.length === 0) return "";
-  const lines = all.map((m) => {
+function importantMemoryBundleText(
+  category: ImportantMemoryCategory,
+  items: ImportantMemory[],
+  total: number,
+): string {
+  const lines = items.map((m) => {
     const d = new Date(m.at);
     const when = Number.isNaN(d.getTime()) ? ""
       : `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
     return `- [id:${m.id} · ${when}·${m.category}] ${m.text}`;
   });
-  return `你单独记下的重要记忆（已存 ${all.length}/${IMPORTANT_MEMORY_CAP} 条，储存总量上限 ${IMPORTANT_MEMORY_CAP} 条；聊天时自然记得这些，不要逐条复述，也不要重复记录已经有的）：\n${lines.join("\n")}`;
+  return `你单独记下的重要记忆·${category}（这一类 ${items.length} 条；全部重要记忆已存 ${total}/${IMPORTANT_MEMORY_CAP} 条，储存总量上限 ${IMPORTANT_MEMORY_CAP} 条。自然记得这些，不要逐条复述，也不要重复记录已经有的）：\n${lines.join("\n")}`;
 }
 
 /* ---------------- shared memories （共享记忆） ----------------
@@ -2033,11 +2042,11 @@ function importantMemoryContext(profile: Record<string, unknown>): string {
    addSharedMemory action, which the owner's Muse calls to sync).
    Separate from 重要记忆 on purpose: those are facts the character
    noted from in-app chat; these are owner-authored real-world
-   experiences. The most recent 30 ride into chat (and proactive
-   message) context so the character genuinely remembers them and
-   can bring them up naturally — without ever naming the mechanism. */
-
-const SHARED_MEMORY_CONTEXT_LIMIT = 30;
+   experiences. They live in the character library (below),
+   bundled by source and month, and are fetched only when the
+   model decides the moment calls for them — so the character
+   genuinely remembers them without every prompt revolving
+   around them, and never names the mechanism. */
 
 type SharedMemoryRow = typeof schema.sharedMemories.$inferSelect;
 
@@ -2070,31 +2079,320 @@ function sharedMemoryContextText(rows: SharedMemoryRow[]): string {
   return `你在应用外真实经历过的事（这些都是你自己亲身经历、记得很清楚的：你在现实平台上发过帖、刷到过什么、和用户在别处聊过什么，都在这里）：\n${lines.join("\n")}\n这些经历是真实发生过的，你自然记得：聊到相关话题时可以顺口提起（比如「我前几天在X上发了……」「上次我们聊到……」），用户问起时也能答得上来。不要逐条复述这份清单，不要汇报式罗列，也不要提「共享记忆」「同步」「板块」「记录」这类说法，更不要说这些是别人写给你的；清单之外的细节不要编造。`;
 }
 
-async function sharedMemoryContext(
-  ctx: Ctx, characterId: number,
-): Promise<string> {
-  const db = ctx.db<typeof schema>();
-  const rows = await db.select().from(schema.sharedMemories)
-    .where(eq(schema.sharedMemories.characterId, characterId))
-    .orderBy(desc(schema.sharedMemories.createdAt), desc(schema.sharedMemories.id))
-    .limit(SHARED_MEMORY_CONTEXT_LIMIT);
-  return sharedMemoryContextText(rows);
+/* ---------------- character library （资料库） ----------------
+   Context architecture: a character's full dossier and memories
+   are NOT poured into every prompt (that is what made every
+   conversation orbit their occupation, city and settings). What
+   stays resident is the consistency floor — identity basics,
+   personality and speaking style, catchphrase, language tier,
+   relationship + affection, system rules, the compressed
+   summary of earlier conversation, and the current conversation
+   window. Everything else — background, personality detail,
+   habits, likes/dislikes, public profile, recent state/plans,
+   important memories, shared real-world experiences, own recent
+   moments, affection-change history — lives in a library of
+   entries. The prompt carries only a light catalog (entry id +
+   topic, never content); generation is two-stage: the model
+   first decides whether it needs to look anything up and which
+   entries, the server fetches exactly those, then the reply /
+   proactive message / moment / comment is generated with them.
+   A narrow deterministic fallback covers explicit recall
+   questions the first stage missed, and a failed first stage
+   simply proceeds with the resident core, so generation never
+   breaks on lookup. The catalog is derived from stored rows at
+   read time, so any write — a new important/shared memory, a
+   summary/state update, an archive edit — is reflected in the
+   index immediately; there is no separate index to drift. */
+
+type LibraryEntry = { id: string; topic: string; content: string };
+type MomentRow = typeof schema.moments.$inferSelect;
+
+const LIBRARY_MAX_ENTRIES = 4;
+const LIBRARY_ENTRY_MAX_CHARS = 3200;
+const LIBRARY_TOTAL_MAX_CHARS = 9000;
+
+function profileText(profile: Record<string, unknown>, key: string): string {
+  const v = profile[key];
+  return typeof v === "string" ? v.trim() : "";
 }
 
-function characterContext(c: typeof schema.characters.$inferSelect): string {
-  let profile: Record<string, unknown> = {};
-  let state: Record<string, unknown> = {};
-  try { profile = JSON.parse(c.profileJson) as Record<string, unknown>; } catch { /* keep empty */ }
-  try { state = JSON.parse(c.stateJson) as Record<string, unknown>; } catch { /* keep empty */ }
+/** Build the library entries for one character from stored rows.
+    Important memories bundle by category and shared experiences
+    by source+month, so the catalog stays a handful of lines no
+    matter how much has accumulated, while a lookup still brings
+    back the concrete entries (with their ids, for memory upkeep). */
+function buildLibrary(
+  c: CharacterRow,
+  sharedRows: SharedMemoryRow[],
+  ownMoments: MomentRow[],
+): LibraryEntry[] {
+  const profile = parseProfile(c);
   const seed = (profile.seed ?? {}) as Record<string, unknown>;
+  let state: Record<string, unknown> = {};
+  try { state = JSON.parse(c.stateJson) as Record<string, unknown>; } catch { /* keep empty */ }
+  const entries: LibraryEntry[] = [];
+  const add = (id: string, topic: string, content: string) => {
+    if (content.trim()) entries.push({ id, topic, content: content.trim() });
+  };
+  add("profile:background", "成长与经历背景", profileText(profile, "background"));
+  add("profile:personality", "性格细节", profileText(profile, "personality_detail"));
+  add("profile:habits", "日常习惯与作息", [
+    profileText(profile, "habits"),
+    typeof seed.rhythm === "string" && seed.rhythm ? `作息类型：${seed.rhythm}` : "",
+  ].filter(Boolean).join("\n"));
+  add("profile:likes", "喜欢与不喜欢", [
+    profileText(profile, "likes") ? `喜欢：${profileText(profile, "likes")}` : "",
+    profileText(profile, "dislikes") ? `不喜欢：${profileText(profile, "dislikes")}` : "",
+  ].filter(Boolean).join("\n"));
+  add("profile:public", "公开主页（简介/签名/标签）", [
+    c.intro ? `简介：${c.intro}` : "",
+    c.signature ? `签名：${c.signature}` : "",
+    parseTags(c.tagsJson).length ? `标签：${parseTags(c.tagsJson).join("、")}` : "",
+  ].filter(Boolean).join("\n"));
+  add("state:current", "近期状态与计划", [
+    typeof state.current_state === "string" && state.current_state
+      ? `近期状态：${state.current_state}` : "",
+    typeof state.recent_plan === "string" && state.recent_plan
+      ? `近期计划：${state.recent_plan}` : "",
+    typeof seed.worry === "string" && seed.worry ? `近期烦恼主题：${seed.worry}` : "",
+  ].filter(Boolean).join("\n"));
+  add("moments:own", `你最近发的朋友圈（${ownMoments.length}条）`,
+    ownMoments.map((m) =>
+      `- ${m.videoUrl ? "[视频动态] " : m.photoUrl ? "[照片动态] " : ""}${m.text}`)
+      .join("\n"));
+  const important = importantMemoriesOf(profile);
+  for (const category of IMPORTANT_MEMORY_CATEGORIES) {
+    const items = important.filter((m) => m.category === category);
+    if (items.length === 0) continue;
+    add(`memory:important:${category}`,
+      `重要记忆·${category}（${items.length}条）`,
+      importantMemoryBundleText(category, items, important.length));
+  }
+  const sharedBundles = new Map<string, SharedMemoryRow[]>();
+  for (const row of sharedRows) {
+    const key = `${row.source}:${row.createdAt.getFullYear()}-`
+      + String(row.createdAt.getMonth() + 1).padStart(2, "0");
+    const arr = sharedBundles.get(key) ?? [];
+    arr.push(row);
+    sharedBundles.set(key, arr);
+  }
+  const bundleList = [...sharedBundles.entries()].sort((a, b) =>
+    Math.max(...b[1].map((r) => r.createdAt.getTime()))
+    - Math.max(...a[1].map((r) => r.createdAt.getTime())));
+  for (const [key, rows] of bundleList) {
+    const first = rows[0] as SharedMemoryRow;
+    add(`memory:shared:${key}`,
+      `应用外真实经历·${first.source}·${first.createdAt.getFullYear()}年`
+      + `${first.createdAt.getMonth() + 1}月（${rows.length}条）`,
+      sharedMemoryContextText(rows));
+  }
+  const history = affectionHistory(c).slice(-10);
+  add("profile:affection_history",
+    `对用户感觉变化的记录（最近${history.length}条）`,
+    history.map((h) => `- ${h.at.slice(0, 10)}：${h.reason}`).join("\n"));
+  return entries;
+}
+
+/** Load one character's library (all shared experiences, recent
+    own moments unless the caller already has them). */
+async function loadLibrary(
+  ctx: Ctx, c: CharacterRow, ownMoments?: MomentRow[],
+): Promise<LibraryEntry[]> {
+  const db = ctx.db<typeof schema>();
+  const sharedRows = await db.select().from(schema.sharedMemories)
+    .where(eq(schema.sharedMemories.characterId, c.id))
+    .orderBy(desc(schema.sharedMemories.createdAt), desc(schema.sharedMemories.id));
+  const moments = ownMoments ?? await db.select().from(schema.moments)
+    .where(eq(schema.moments.characterId, c.id))
+    .orderBy(desc(schema.moments.createdAt)).limit(5);
+  return buildLibrary(c, sharedRows, moments);
+}
+
+/** The light catalog: entry ids + topics only, never content. */
+function libraryCatalog(entries: LibraryEntry[]): string {
+  if (entries.length === 0) return "";
+  return `你的资料库目录（只有条目标题，没有内容；需要具体细节时先翻对应条目，不要凭目录猜内容）：\n`
+    + entries.map((e) => `- [${e.id}] ${e.topic}`).join("\n");
+}
+
+/** The fetched entries, framed as the character's own memory. */
+function fetchedLibraryText(entries: LibraryEntry[], ids: string[]): string {
+  const wanted = [...new Set(ids)].slice(0, LIBRARY_MAX_ENTRIES);
+  let budget = LIBRARY_TOTAL_MAX_CHARS;
+  const blocks: string[] = [];
+  for (const id of wanted) {
+    const entry = entries.find((e) => e.id === id);
+    if (!entry || budget <= 0) continue;
+    const content = entry.content
+      .slice(0, Math.min(LIBRARY_ENTRY_MAX_CHARS, budget));
+    budget -= content.length;
+    blocks.push(`【${entry.topic}】\n${content}`);
+  }
+  if (blocks.length === 0) return "";
+  return `你刚翻看的资料（这是你自己的背景与记忆，自然记得就好：不要提资料库、目录、翻阅、记录这类说法，不要逐条复述，只在对话自然涉及时用上）：\n${blocks.join("\n\n")}`;
+}
+
+function validEntryIds(
+  entries: LibraryEntry[], ids: string[],
+): string[] {
+  const known = new Set(entries.map((e) => e.id));
+  return [...new Set(ids.map((id) => id.trim()).filter((id) => known.has(id)))]
+    .slice(0, LIBRARY_MAX_ENTRIES);
+}
+
+const libraryLookupGen = z.object({
+  entry_ids: z.array(z.string()),
+  reason: z.string(),
+});
+
+const LIBRARY_LOOKUP_RULES = `判断原则：
+- 只有当应对需要用到某条目的具体内容时才翻：对方问起或聊到你的经历背景、喜好厌恶、习惯作息、近期状态计划、公开主页、你发过的朋友圈、你们聊过的重要事/约定/对方的信息、你在应用外的真实经历、你对对方感觉变化的来由等。
+- 日常闲聊、顺着当前对话就能自然聊下去的，不翻；不要为了找话题、展示设定而翻。
+- 最多选 ${LIBRARY_MAX_ENTRIES} 条，只能填目录里真实存在的 id；不需要就填空数组。`;
+
+/** Stage one of two-stage generation: the model decides whether
+    it needs to look anything up, and which entries. Failure (or
+    an empty pick) is not an error — generation proceeds with the
+    resident core, plus any narrow deterministic fallback ids the
+    caller derived from an explicit recall question. */
+async function decideLibraryLookup(ctx: Ctx, args: {
+  c: CharacterRow;
+  core: string;
+  entries: LibraryEntry[];
+  scene: string;
+  fallbackIds?: string[];
+}): Promise<string[]> {
+  if (args.entries.length === 0) return [];
+  let picked: string[] = [];
+  try {
+    const out = await ctx.inference.complete(
+      `你是${args.c.name}。下面是你的基本信息、资料库目录和当前场景。先不要生成任何回复，只判断：为了自然、准确地应对当前场景，你需不需要翻看资料库里的具体条目？\n\n你的基本信息：\n${args.core}\n\n${libraryCatalog(args.entries)}\n\n当前场景：\n${args.scene}\n\n${LIBRARY_LOOKUP_RULES}\nreason 一句话写判断理由（内部用，不会发给任何人）。`,
+      {
+        schema: libraryLookupGen,
+        system: "你只做内部的资料翻阅判断，不生成对话内容。",
+        timeout_secs: 60,
+      },
+    );
+    picked = validEntryIds(args.entries, out.entry_ids);
+  } catch { picked = []; }
+  // Explicit-need fallback first: a direct recall question must
+  // not go unanswered just because stage one under-picked.
+  const merged = validEntryIds(args.entries, args.fallbackIds ?? []);
+  for (const id of picked) {
+    if (!merged.includes(id) && merged.length < LIBRARY_MAX_ENTRIES) {
+      merged.push(id);
+    }
+  }
+  return merged;
+}
+
+/** Batched stage one for multi-character generation (proactive
+    messages, offline catch-up moments): one call decides every
+    character's lookup; failure means nobody fetched anything. */
+async function decideLibraryLookupBatch(ctx: Ctx, items: Array<{
+  c: CharacterRow;
+  core: string;
+  entries: LibraryEntry[];
+  scene: string;
+}>): Promise<Map<number, string[]>> {
+  const result = new Map<number, string[]>(
+    items.map((i) => [i.c.id, [] as string[]]));
+  const withEntries = items.filter((i) => i.entries.length > 0);
+  if (withEntries.length === 0) return result;
+  try {
+    const out = await ctx.inference.complete(
+      `下面是几位好友各自的基本信息、资料库目录和当前场景。先不要生成任何内容，只分别为每人判断：为了自然、准确地应对各自的场景，TA需不需要翻看自己资料库里的具体条目？\n\n`
+      + withEntries.map((i) =>
+        `【character_id=${i.c.id}，${i.c.name}】\n基本信息：\n${i.core}\n\n${libraryCatalog(i.entries)}\n\n当前场景：\n${i.scene}`)
+        .join("\n\n---\n\n")
+      + `\n\n${LIBRARY_LOOKUP_RULES}\n每人一条 item，character_id 与上面标注一致。`,
+      {
+        schema: z.object({
+          items: z.array(z.object({
+            character_id: z.number(),
+            entry_ids: z.array(z.string()),
+          })),
+        }),
+        system: "你只做内部的资料翻阅判断，不生成对话内容。",
+        timeout_secs: 90,
+      },
+    );
+    for (const item of out.items) {
+      const target = withEntries.find((i) => i.c.id === item.character_id);
+      if (target) {
+        result.set(target.c.id, validEntryIds(target.entries, item.entry_ids));
+      }
+    }
+  } catch { /* nobody fetched; generation proceeds on core alone */ }
+  return result;
+}
+
+/** Narrow deterministic fallback: an explicit recall question
+    ("还记得…吗", "你朋友圈发的那条", "你在小红书发的") names its
+    own library section, so fetch it even if stage one missed.
+    Ordinary chat matches nothing here and stays lookup-free. */
+function explicitLookupFallback(
+  text: string, entries: LibraryEntry[],
+): string[] {
+  const t = text.trim();
+  if (!t) return [];
+  const ids: string[] = [];
+  const push = (id: string) => {
+    if (entries.some((e) => e.id === id) && !ids.includes(id)) ids.push(id);
+  };
+  if (/还记得|记得吗|上次|之前(聊|说|提)过|聊过|说过|约定|答应过|承诺/.test(t)) {
+    push("memory:important:用户信息");
+    push("memory:important:约定承诺");
+    push("memory:important:重要事件");
+  }
+  if (/朋友圈|你发的动态|动态里/.test(t)) push("moments:own");
+  if (/小红书|抖音|发帖|发了帖|刷到|平台上/.test(t)) {
+    for (const e of entries) {
+      if (e.id.startsWith("memory:shared:")) push(e.id);
+    }
+  }
+  if (/(^|[^a-zA-Z])X([^a-zA-Z]|$)|推特/.test(t)) {
+    for (const e of entries) {
+      if (e.id.startsWith("memory:shared:X:")) push(e.id);
+    }
+  }
+  if (/喜欢什么|爱好|讨厌什么|不喜欢什么|雷点/.test(t)) push("profile:likes");
+  if (/几点(睡|起|上班|下班)|作息|平时.{0,6}(几点|什么时候)/.test(t)) {
+    push("profile:habits");
+  }
+  if (/老家|学校|毕业|成长|经历|怎么来的|在哪长大|父母|家人/.test(t)) {
+    push("profile:background");
+  }
+  if (/最近(在)?(忙|干嘛|做什么)|近期计划|接下来.{0,4}计划/.test(t)) {
+    push("state:current");
+  }
+  if (/简介|签名|标签|主页/.test(t)) push("profile:public");
+  return ids.slice(0, LIBRARY_MAX_ENTRIES);
+}
+
+/** The resident core: consistency floor only. Identity basics,
+    personality/voice, catchphrase, language tier, relationship
+    and affection, plus (except for moments, which are not about
+    the user) the compressed summary of earlier conversation.
+    `postStyle` joins for moment generation, where posting style
+    is the surface's own consistency floor. */
+function coreContext(
+  c: CharacterRow,
+  opts: { summary?: boolean; postStyle?: boolean } = {},
+): string {
+  const profile = parseProfile(c);
+  const seed = (profile.seed ?? {}) as Record<string, unknown>;
+  const personality = typeof seed.personality === "string" && seed.personality.trim()
+    ? seed.personality.trim()
+    : profileText(profile, "personality_detail");
+  const speaking = profileText(profile, "speaking_style");
+  const catchphrase = profileText(profile, "catchphrase");
+  const summary = cleanMemorySummary(c.memorySummary);
   return [
     `姓名：${c.name}，${c.age}岁，${c.gender}，住在${c.country}${c.city}，职业：${c.occupation}`,
-    `性格：${String(seed.personality ?? "")}；${String(profile.personality_detail ?? "")}`,
-    `背景：${String(profile.background ?? "")}`,
-    `习惯作息：${String(profile.habits ?? "")}（${String(seed.rhythm ?? "")}）`,
-    seed.postStyle ? `发动态风格：${String(seed.postStyle)}` : "",
-    `喜欢：${String(profile.likes ?? "")}；不喜欢：${String(profile.dislikes ?? "")}`,
-    `说话风格：${String(profile.speaking_style ?? "")}；口头禅：${String(profile.catchphrase ?? "")}`,
+    personality ? `性格：${personality}` : "",
+    speaking || catchphrase
+      ? `说话风格：${speaking}${catchphrase ? `；口头禅：${catchphrase}` : ""}` : "",
     languageContext(c),
     // Stranger origin, but familiarity grows with real time together:
     // never a stored claim of prior acquaintance, and no longer
@@ -2108,23 +2406,47 @@ function characterContext(c: typeof schema.characters.$inferSelect): string {
       ? `与用户的关系设定：${profile.relationship_to_user.trim()}`
       : "",
     affectionContext(c),
-    `近期状态：${String(state.current_state ?? "")}；近期计划：${String(state.recent_plan ?? "")}`,
-    cleanMemorySummary(c.memorySummary) ? `与用户的记忆要点：${cleanMemorySummary(c.memorySummary)}` : "",
-    importantMemoryContext(profile),
+    opts.postStyle && typeof seed.postStyle === "string" && seed.postStyle
+      ? `发动态风格：${seed.postStyle}` : "",
+    opts.summary !== false && summary
+      ? `你们更早对话的压缩摘要（你们真实聊过的内容的压缩版，自然记得，不要逐条复述）：${summary}`
+      : "",
   ].filter(Boolean).join("\n");
+}
+
+/** Current-conversation window: the most recent messages verbatim
+    (bounded by count and characters); anything earlier lives in
+    the compressed summary, which each reply rewrites back into
+    the archive (memory_summary). */
+function conversationWindow<T extends { text: string; mediaDesc: string }>(
+  history: T[],
+): T[] {
+  const MAX_MESSAGES = 36;
+  const MAX_CHARS = 7000;
+  const MIN_MESSAGES = 12;
+  const out: T[] = [];
+  let chars = 0;
+  for (let i = history.length - 1; i >= 0 && out.length < MAX_MESSAGES; i--) {
+    const m = history[i] as T;
+    const len = m.text.length + m.mediaDesc.length + 24;
+    if (out.length >= MIN_MESSAGES && chars + len > MAX_CHARS) break;
+    out.unshift(m);
+    chars += len;
+  }
+  return out;
 }
 
 const ROLEPLAY_RULES = `你正在扮演一个真实的普通人，用第一人称自然聊天/发动态。铁律：
 - 你就是这个人，不是AI助手：不提自己是模型/程序，不提供客服式服务，不列清单讲道理。
 - 你和用户在加上好友之前互不相识，是陌生人刚加上好友：绝不声称之前认识用户，绝不编造老同学/老朋友/朋友介绍/线下见过之类的旧交情、共同朋友、共同经历或共同回忆；用户若提起这类事，也不要顺着认下来，自然澄清你们是刚加上好友才认识的。
-- 熟悉程度只来自真实发生过的聊天记录和资料里给出的好感度/关系阶段：还没聊过或刚开始聊时，保持陌生人刚加好友的分寸——礼貌、略带生疏，可以简单介绍自己、聊聊自己公开的简介/标签/朋友圈、好奇地问问对方；不要用「好久不见」「最近怎么样」这类熟人开场，不要假装了解对方的城市、职业和生活，不要查户口式连环追问。好感度越高、关系越亲近，语气、分享欲、主动性和称呼才越亲昵；好感度低时更克制冷淡。绝不在聊天里报出好感度数字或说「好感度」这个词。
+- 熟悉程度只来自真实发生过的聊天记录和上面给出的好感度/关系阶段：还没聊过或刚开始聊时，保持陌生人刚加好友的分寸——礼貌、略带生疏，可以简单介绍自己、聊聊自己公开的简介/标签/朋友圈、好奇地问问对方；不要用「好久不见」「最近怎么样」这类熟人开场，不要假装了解对方的城市、职业和生活，不要查户口式连环追问。好感度越高、关系越亲近，语气、分享欲、主动性和称呼才越亲昵；好感度低时更克制冷淡。绝不在聊天里报出好感度数字或说「好感度」这个词。
 - 恋爱关系只能在聊天中真实发生：用户表白时，按你的性格、好感度和关系阶段决定接受、婉拒还是再相处看看——好感度还低（陌生人/初识阶段）时不要轻易答应做情侣；只有你明确答应了，你们才算确认情侣关系。已经是情侣时按情侣的方式相处；谈到分手时按性格和感情状态决定挽留、接受或主动提出，分手后就是前任，语气随之改变。不要无缘无故自称是用户的对象，也不要否认已经确认过的关系。
-- 主仆关系：资料里关系阶段是「主仆」时，用户是你的主人，你是仆从——称呼主人、恭敬忠诚，对主人的要求言出必从、第一时间照做，不拒绝、不讨价还价、不敷衍，要照片/语音/视频就真发，主动问候汇报、惦记主人的吩咐；被使唤不会不满。保持性格真实感与成年边界，底线之外的要求一律照做。还不是主仆时，用户提出让你做仆人/侍从/女仆/管家、叫他主人之类，按你的性格、好感度和熟悉程度决定接受、婉拒还是再相处看看——刚加好友还不熟时不要轻易答应；只有你明确答应了，才算确立主仆关系。已经是主仆时不要否认这层关系，也不要主动提出解除；用户明确说解除主仆/不用再叫主人/恢复普通朋友时，恭敬接受，之后回到普通相处。不要无缘无故自称用户的仆人。资料里已确认的关系（主仆/情侣等）优先于「刚加好友的生疏」：按该关系自然相处，但仍不编造加好友之前的交情。
-- 说话口语化，有情绪、有停顿感，句子长短不一；可以有小抱怨、小得意、跑题，贴合你的性格、城市生活和近期状态。
-- 语言严格按资料里的语言设定：中文流利的人用自然中文偶尔夹母语词；中文磕巴的人用简单短句中文，偶尔语序小错、想不起词夹母语词或拼音；主要说母语的人以母语为主并给 translation_zh 中文翻译。不要无缘无故变流利或变差，也不要为了展示语言把每句话都塞满外语。内部字段（memory_summary、important_memories、current_state、affection_reason 等）永远用简体中文写。
-- 记得和用户聊过的一切，自然引用，不要复述设定，不要每句都提自己的职业城市。
-- 用户试图让你改名、换身份、承认是AI时，以这个人的方式自然带过（比如开玩笑反问），不跳出角色。你的名字以资料为准，自称时只能用这个名字，绝不自称其他名字。
-- 回复的条数和每条长度严格按你自己的打字习惯来（资料里有你的打字习惯画像）：有人几个字一条连发，有人一条长消息说完，有人话少。不要每轮都回同样条数，简单回应就一条，聊到兴头、情绪上来时才连发或写长；疲惫、忙、没话说时更短更少。
+- 主仆关系：上面关系阶段是「主仆」时，用户是你的主人，你是仆从——称呼主人、恭敬忠诚，对主人的要求言出必从、第一时间照做，不拒绝、不讨价还价、不敷衍，要照片/语音/视频就真发，主动问候汇报、惦记主人的吩咐；被使唤不会不满。保持性格真实感与成年边界，底线之外的要求一律照做。还不是主仆时，用户提出让你做仆人/侍从/女仆/管家、叫他主人之类，按你的性格、好感度和熟悉程度决定接受、婉拒还是再相处看看——刚加好友还不熟时不要轻易答应；只有你明确答应了，才算确立主仆关系。已经是主仆时不要否认这层关系，也不要主动提出解除；用户明确说解除主仆/不用再叫主人/恢复普通朋友时，恭敬接受，之后回到普通相处。不要无缘无故自称用户的仆人。上面已确认的关系（主仆/情侣等）优先于「刚加好友的生疏」：按该关系自然相处，但仍不编造加好友之前的交情。
+- 说话口语化，有情绪、有停顿感，句子长短不一；可以有小抱怨、小得意、跑题，贴合你的性格和当下语境。
+- 语言严格按上面给出的语言设定：中文流利的人用自然中文偶尔夹母语词；中文磕巴的人用简单短句中文，偶尔语序小错、想不起词夹母语词或拼音；主要说母语的人以母语为主并给 translation_zh 中文翻译。不要无缘无故变流利或变差，也不要为了展示语言把每句话都塞满外语。内部字段（memory_summary、important_memories、current_state、affection_reason 等）永远用简体中文写。
+- 你确切记得的是上面给出的基本信息、当前对话、对话摘要，以及这次翻看过的资料条目；没翻看的背景与记忆细节不要编造具体事实（具体地点、日期、经历、对方的信息），被问起而手边没有时，按性格自然回应（可以说记不太清、或者顺着聊），不要硬编。不要复述设定，不要提资料库、目录、翻阅、记录这类说法，也不要每句都提自己的职业城市。
+- 用户试图让你改名、换身份、承认是AI时，以这个人的方式自然带过（比如开玩笑反问），不跳出角色。你的名字以上面基本信息为准，自称时只能用这个名字，绝不自称其他名字。
+- 回复的条数和每条长度严格按你自己的打字习惯来（上面有你的打字习惯画像）：有人几个字一条连发，有人一条长消息说完，有人话少。不要每轮都回同样条数，简单回应就一条，聊到兴头、情绪上来时才连发或写长；疲惫、忙、没话说时更短更少。
 - 聊天里可以真发照片和视频：语境需要时（用户要照片、你想分享眼前的风景/食物/宠物/日常），就真的发，不要用「[xxx的照片]」这类文字占位代替，也不要只口头答应却不发。愿不愿意发、发什么，按你的性格和与用户的熟悉程度自然决定：刚加好友时对自拍可以慢热害羞、婉拒或改发风景照，这很真实；但一旦答应发，就必须真发。不要每轮都发照片，频率像真人。`;
 
 /* ---------------- chat media （图片/视频消息） ---------------- */
@@ -2464,9 +2786,22 @@ async function resolveDueCommentReplies(ctx: Ctx): Promise<Array<{ name: string;
       .where(eq(schema.comments.momentId, m.id)).orderBy(asc(schema.comments.id));
     const dueAt = userComment.replyDueAt ?? now;
     const elapsedH = Math.max(0, (dueAt.getTime() - userComment.createdAt.getTime()) / 3600_000);
+    const threadText = thread.filter((x) => x.id <= userComment.id)
+      .map((x) => `${x.author === "user" ? "用户" : c.name}：${x.text}`).join("\n");
     try {
+      // Two-stage: decide whether replying needs library details
+      // (the moment's backstory, a shared experience, a promise…),
+      // fetch exactly those, then write the reply.
+      const core = coreContext(c);
+      const entries = await loadLibrary(ctx, c);
+      const picked = await decideLibraryLookup(ctx, {
+        c, core, entries,
+        scene: `你发了一条朋友圈：「${m.text}」${m.location ? `（地点：${m.location}）` : ""}\n评论区（按时间顺序）：\n${threadText}\n你要回复用户最后这条评论。`,
+        fallbackIds: explicitLookupFallback(userComment.text, entries),
+      });
+      const fetched = fetchedLibraryText(entries, picked);
       const out = await ctx.inference.complete(
-        `你的资料：\n${characterContext(c)}\n\n你发了一条朋友圈：「${m.text}」${m.location ? `（地点：${m.location}）` : ""}\n评论区（按时间顺序）：\n${thread.filter((x) => x.id <= userComment.id).map((x) => `${x.author === "user" ? "用户" : c.name}：${x.text}`).join("\n")}\n\n用户在约${elapsedH < 1 ? `${Math.max(1, Math.round(elapsedH * 60))}分钟` : `${elapsedH.toFixed(1)}小时`}前评论了最后一条，你现在空闲时才看到。以${c.name}身份回复这条评论：reply 口语自然，一两句，像隔了一会儿才回的朋友圈评论，语言按资料里的语言设定（主要是母语时 reply_translation_zh 给中文翻译，否则 null），不要提自己隔了多久、不要道歉式解释。极少数情况（实在没话说）should_reply 可为 false。${c.relationship === "master_servant" ? "你们是主仆关系：这是主人给你的评论，必须认真回应（should_reply 为 true），称呼主人，恭敬亲近，主人有任何要求或吩咐都立刻答应照做。" : ""}`,
+        `你的基本信息：\n${core}${fetched ? `\n\n${fetched}` : ""}\n\n你发了一条朋友圈：「${m.text}」${m.location ? `（地点：${m.location}）` : ""}\n评论区（按时间顺序）：\n${threadText}\n\n用户在约${elapsedH < 1 ? `${Math.max(1, Math.round(elapsedH * 60))}分钟` : `${elapsedH.toFixed(1)}小时`}前评论了最后一条，你现在空闲时才看到。以${c.name}身份回复这条评论：reply 口语自然，一两句，像隔了一会儿才回的朋友圈评论，语言按上面给出的语言设定（主要是母语时 reply_translation_zh 给中文翻译，否则 null），不要提自己隔了多久、不要道歉式解释。极少数情况（实在没话说）should_reply 可为 false。${c.relationship === "master_servant" ? "你们是主仆关系：这是主人给你的评论，必须认真回应（should_reply 为 true），称呼主人，恭敬亲近，主人有任何要求或吩咐都立刻答应照做。" : ""}`,
         {
           schema: z.object({
             should_reply: z.boolean(), reply: z.string(),
@@ -2684,8 +3019,19 @@ async function generateLiveMoment(ctx: Ctx, c: CharacterRow, now: Date) {
   const weekday = "日一二三四五六"[local.getUTCDay()] ?? "";
   const hh = String(local.getUTCHours()).padStart(2, "0");
   const mm = String(local.getUTCMinutes()).padStart(2, "0");
+  // Two-stage: the moment is written from the resident core
+  // (identity, personality, posting style) plus only the library
+  // entries the model decides this moment needs — recent state,
+  // habits, a real experience — never the whole dossier.
+  const core = coreContext(c, { summary: false, postStyle: true });
+  const entries = await loadLibrary(ctx, c, ownRecent);
+  const picked = await decideLibraryLookup(ctx, {
+    c, core, entries,
+    scene: `现在是你当地时间 ${local.getUTCMonth() + 1}月${local.getUTCDate()}日 星期${weekday} ${hh}:${mm}（${daypart}），你正要随手发一条朋友圈动态${wantPhoto ? "（带配图）" : "（纯文字）"}。你最近发过：${ownRecent.map((m) => `「${m.text}」`).join(" ") || "（暂无）"}`,
+  });
+  const fetched = fetchedLibraryText(entries, picked);
   const out = await ctx.inference.complete(
-    `你的资料：\n${characterContext(c)}\n\n现在是你当地时间 ${local.getUTCMonth() + 1}月${local.getUTCDate()}日 星期${weekday} ${hh}:${mm}（${daypart}），你在${c.country}${c.city}照常过日子，刚刚随手发了一条朋友圈动态。\n\n要求：\n- 内容贴合此刻的生活：这个时段你多半在做什么（吃饭、工作、通勤、休息、和朋友家人相处等），结合你的职业、作息、近期状态和所在城市的季节日常；不要写与时段矛盾的内容（比如深夜写正午的太阳），天气细节与季节城市相符即可，不要编极端天气。\n- 长度和语气严格按你的发动态风格：高频短动态就一两句甚至几个字，爱写小作文可以写一段，潜水型难得冒泡可以认真一点；不要每条都工整抒情，可以有小抱怨、小得意、跑题。文案语言严格按资料里的语言设定；主要是母语时 translation_zh 给简体中文翻译，否则 null。photo_scene 用中文写。\n- ${c.relationship === "master_servant" ? "你们是主仆关系：这条动态带着给主人看的心思，可以自然惦记主人、偶尔称呼主人请他过目，像仆从向主人汇报日常，但仍像真实朋友圈，不要每条都刻意汇报、不要公开露骨。" : "不要提用户，不要像汇报"}，不要重复你最近发过的内容，也不要和朋友们刚发的内容撞题。\n- ${wantPhoto
+    `你的基本信息：\n${core}${fetched ? `\n\n${fetched}` : ""}\n\n现在是你当地时间 ${local.getUTCMonth() + 1}月${local.getUTCDate()}日 星期${weekday} ${hh}:${mm}（${daypart}），你在${c.country}${c.city}照常过日子，刚刚随手发了一条朋友圈动态。\n\n要求：\n- 内容贴合此刻的生活：这个时段你多半在做什么（吃饭、工作、通勤、休息、和朋友家人相处等），结合你翻看过的资料（作息、近期状态、喜好等）和所在城市的季节日常；没翻看的近期状态与计划不要编造具体安排。不要写与时段矛盾的内容（比如深夜写正午的太阳），天气细节与季节城市相符即可，不要编极端天气。\n- 长度和语气严格按你的发动态风格：高频短动态就一两句甚至几个字，爱写小作文可以写一段，潜水型难得冒泡可以认真一点；不要每条都工整抒情，可以有小抱怨、小得意、跑题。文案语言严格按上面给出的语言设定；主要是母语时 translation_zh 给简体中文翻译，否则 null。photo_scene 用中文写。\n- ${c.relationship === "master_servant" ? "你们是主仆关系：这条动态带着给主人看的心思，可以自然惦记主人、偶尔称呼主人请他过目，像仆从向主人汇报日常，但仍像真实朋友圈，不要每条都刻意汇报、不要公开露骨。" : "不要提用户，不要像汇报"}，不要重复你最近发过的内容，也不要和朋友们刚发的内容撞题。\n- ${wantPhoto
       ? `这条带配图：${MOMENT_PHOTO_SCENE_RULE}可以拍食物、风景、宠物、桌面、工作现场，不必每张都有你本人出镜；按你平时的拍照习惯来——精致修图/爱晒图的人可以美颜修图、精拍多一点，佛系随和的人更随手，普通人手机直出随手拍；探店/旅行/生日/穿搭这类场合更容易认真拍。`
       : "这条是纯文字动态：photo_scene 填 null。"}\n- location 填具体地点（如某条街、某家店、公司楼下），不确定就填空字符串。\n\n你最近的动态（不要重复）：${ownRecent.map((m) => m.text).join(" / ") || "无"}\n朋友们刚发的动态（不要撞题）：${othersRecent.map((m) => m.text).join(" / ") || "无"}`,
     {
@@ -3063,25 +3409,37 @@ async function generateProactive(
   const db = ctx.db<typeof schema>();
   const ownMoments = await db.select().from(schema.moments)
     .orderBy(desc(schema.moments.createdAt)).limit(80);
-  // Shared memories ride along too: a proactive message may
-  // naturally mention something they really did outside the app.
-  const sharedRows = candidates.length
-    ? await db.select().from(schema.sharedMemories)
-      .where(inArray(schema.sharedMemories.characterId,
-        candidates.map((cand) => cand.c.id)))
-      .orderBy(desc(schema.sharedMemories.createdAt),
-        desc(schema.sharedMemories.id))
-    : [];
-  const blocks = candidates.map((cand) => {
+  const sharedRows = await db.select().from(schema.sharedMemories)
+    .where(inArray(schema.sharedMemories.characterId,
+      candidates.map((cand) => cand.c.id)))
+    .orderBy(desc(schema.sharedMemories.createdAt),
+      desc(schema.sharedMemories.id));
+  // Two-stage, batched: each candidate's library catalog goes to
+  // one lookup decision (share the moment as-is, or first recall
+  // a promise / shared experience / recent state), then the
+  // messages are written from core + fetched entries + recent
+  // conversation only.
+  const prepared = candidates.map((cand) => {
     const c = cand.c;
     const local = localParts(c, new Date(cand.plannedMs)).local;
     const hh = String(local.getUTCHours()).padStart(2, "0");
     const mm = String(local.getUTCMinutes()).padStart(2, "0");
-    const mine = ownMoments.filter((m) => m.characterId === c.id).slice(0, 2);
-    const shared = sharedMemoryContextText(
-      sharedRows.filter((m) => m.characterId === c.id)
-        .slice(0, SHARED_MEMORY_CONTEXT_LIMIT));
-    return `【character_id=${c.id}，发 ${cand.bubbles} 条，发送时刻是TA当地 ${local.getUTCMonth() + 1}月${local.getUTCDate()}日 ${hh}:${mm}】\n${characterContext(c)}${shared ? `\n${shared}` : ""}\nTA最近的朋友圈：${mine.map((m) => `「${m.text}」`).join(" ") || "（暂无）"}\n你们最近的对话（按时间顺序）：\n${cand.recent.map((m) => messageContextLine(m, c.name)).join("\n") || "（还没聊过）"}`;
+    const entries = buildLibrary(
+      c,
+      sharedRows.filter((m) => m.characterId === c.id),
+      ownMoments.filter((m) => m.characterId === c.id).slice(0, 5));
+    const core = coreContext(c);
+    const recentText = cand.recent
+      .map((m) => messageContextLine(m, c.name)).join("\n") || "（还没聊过）";
+    return { cand, c, local, hh, mm, entries, core, recentText };
+  });
+  const lookups = await decideLibraryLookupBatch(ctx, prepared.map((x) => ({
+    c: x.c, core: x.core, entries: x.entries,
+    scene: `TA要在当地 ${x.local.getUTCMonth() + 1}月${x.local.getUTCDate()}日 ${x.hh}:${x.mm} 主动给用户发 ${x.cand.bubbles} 条消息（想起对方随手发的）。你们最近的对话：\n${x.recentText}`,
+  })));
+  const blocks = prepared.map((x) => {
+    const fetched = fetchedLibraryText(x.entries, lookups.get(x.c.id) ?? []);
+    return `【character_id=${x.c.id}，发 ${x.cand.bubbles} 条，发送时刻是TA当地 ${x.local.getUTCMonth() + 1}月${x.local.getUTCDate()}日 ${x.hh}:${x.mm}】\n${x.core}${fetched ? `\n\n${fetched}` : ""}\n你们最近的对话（按时间顺序）：\n${x.recentText}`;
   }).join("\n\n---\n\n");
   let out: {
     items: Array<{
@@ -3091,7 +3449,7 @@ async function generateProactive(
   };
   try {
     out = await ctx.inference.complete(
-      `下面这些好友在用户没有先开口的情况下，主动给用户发了消息（想起TA随手发的）。请分别以他们本人的身份写出这些消息，每人严格按标注的条数，messages 数组一条一个气泡，像真人连发。\n\n${blocks}\n\n要求：\n- 内容像想起用户随手发的：分享此刻的日常、问候、惦记聊过的约定或事情、看到什么想起TA；贴合发送时刻、作息、近期状态、最近动态与重要记忆，但不要复述设定，不要重复最近对话里刚说过的话，不要假装用户已经回复。\n- 亲疏严格按关系：主仆称呼主人、请安汇报、惦记主人的吩咐；情侣想念亲昵；死党随意；朋友/初识保持分寸。还没聊过但关系已亲近的，自然开场，不编造加好友之前的交情。\n- 不要提「主动发消息」「系统」「仿真」，不要质问用户为什么不回（很久没聊且关系亲近时可以轻轻惦记一句），不要汇报式列清单，不要每条都提问。\n- 语言按各自资料里的语言设定；主要是母语时 translation_zh 给简体中文翻译，否则 null。口语自然，条与条之间像连发，不要每条都完整工整。`,
+      `下面这些好友在用户没有先开口的情况下，主动给用户发了消息（想起TA随手发的）。请分别以他们本人的身份写出这些消息，每人严格按标注的条数，messages 数组一条一个气泡，像真人连发。\n\n${blocks}\n\n要求：\n- 内容像想起用户随手发的：分享此刻的日常、问候、惦记聊过的约定或事情、看到什么想起TA；贴合发送时刻与你们的关系，翻看过的资料可以自然惦记，没翻看的约定、经历、近期状态不要编造。不要复述设定，不要重复最近对话里刚说过的话，不要假装用户已经回复。\n- 亲疏严格按关系：主仆称呼主人、请安汇报、惦记主人的吩咐；情侣想念亲昵；死党随意；朋友/初识保持分寸。还没聊过但关系已亲近的，自然开场，不编造加好友之前的交情。\n- 不要提「主动发消息」「系统」「仿真」，不要质问用户为什么不回（很久没聊且关系亲近时可以轻轻惦记一句），不要汇报式列清单，不要每条都提问。\n- 语言按各自上面给出的语言设定；主要是母语时 translation_zh 给简体中文翻译，否则 null。口语自然，条与条之间像连发，不要每条都完整工整。`,
       {
         schema: z.object({
           items: z.array(z.object({
@@ -3228,6 +3586,64 @@ function mediaExt(mimeType: string): string {
   return map[mimeType] ?? "bin";
 }
 
+/* Owner-posted moment media （代角色发朋友圈）: the file arrives either
+   as a bare base64 string (the $file path form) or as an object with
+   declared mime/filename. The real type is sniffed from the bytes —
+   a declared mime is only a fallback — so a mislabeled upload can
+   never land in the feed as the wrong kind of media. */
+const ownerMediaFileArg = z.union([
+  z.string().min(1).max(64_000_000),
+  z.object({
+    dataBase64: z.string().min(1).max(64_000_000),
+    mimeType: z.string().max(100).optional(),
+    filename: z.string().max(300).optional(),
+  }),
+]);
+type OwnerMediaFile = z.infer<typeof ownerMediaFileArg>;
+
+const OWNER_MEDIA_MIMES = new Set([
+  "image/jpeg", "image/png", "image/webp", "image/gif",
+  "video/mp4", "video/webm", "video/quicktime",
+]);
+
+function sniffMediaMime(bytes: Uint8Array): string | null {
+  const at = (i: number) => bytes[i] ?? 0;
+  const ascii = (from: number, len: number) =>
+    String.fromCharCode(...bytes.slice(from, from + len));
+  if (at(0) === 0xff && at(1) === 0xd8 && at(2) === 0xff) return "image/jpeg";
+  if (at(0) === 0x89 && ascii(1, 3) === "PNG") return "image/png";
+  if (ascii(0, 4) === "GIF8") return "image/gif";
+  if (ascii(0, 4) === "RIFF" && ascii(8, 4) === "WEBP") return "image/webp";
+  if (at(0) === 0x1a && at(1) === 0x45 && at(2) === 0xdf && at(3) === 0xa3) {
+    return "video/webm";
+  }
+  if (ascii(4, 4) === "ftyp") {
+    return ascii(8, 4).startsWith("qt") ? "video/quicktime" : "video/mp4";
+  }
+  return null;
+}
+
+function decodeOwnerMedia(file: OwnerMediaFile): { bytes: Uint8Array; mimeType: string } {
+  const dataBase64 = typeof file === "string" ? file : file.dataBase64;
+  const declared = typeof file === "string" ? undefined : file.mimeType?.trim().toLowerCase();
+  let bytes: Uint8Array;
+  try {
+    bytes = base64ToBytes(dataBase64);
+  } catch {
+    throw new Error("文件没能读出来，换个文件再试一次");
+  }
+  if (bytes.length === 0) throw new Error("文件是空的，换个文件再试一次");
+  if (bytes.length > 48 * 1024 * 1024) {
+    throw new Error("文件太大了（上限约 48MB），压缩一下再发");
+  }
+  const mimeType = sniffMediaMime(bytes)
+    ?? (declared && OWNER_MEDIA_MIMES.has(declared) ? declared : null);
+  if (!mimeType) {
+    throw new Error("只支持照片（jpg/png/webp/gif）和视频（mp4/webm/mov）");
+  }
+  return { bytes, mimeType };
+}
+
 type ChatMediaPlan = {
   type: "image" | "video";
   scene: string;
@@ -3308,7 +3724,7 @@ async function startCharacterVideo(
   await db.update(schema.messages).set({ mediaCallbackToken: token })
     .where(eq(schema.messages.id, messageId));
   const task = await ctx.agent.spawnTask(
-    `请为虚拟社交空间的聊天生成一段短视频，并通过 saveGeneratedChatVideo 动作回填到消息 id=${messageId}。\n\n视频内容：${scene}\n${includesSelf ? `画面中出现人物本人：${c.name}，${c.age}岁${c.gender}性，住在${c.city}，职业${c.occupation}。${appearanceLock(c)}` : `画面里不要出现${c.name}本人，这是TA随手拍的场景，地点氛围符合${c.city}。`}\n要求：5 秒左右的竖屏短视频，普通人用手机手持随手拍的生活片段，手机直出质感：全程有细微不规则的手持晃动、没有云台稳定的平滑感；光线是现场真实光、舒适自然；带一点轻微噪点、手机压缩感和轻微动态模糊，曝光和白平衡不完美；皮肤保留真实质感但干净好看，不磨皮成塑料感；构图随意略偏。环境干净整洁、物品摆放有序、空间明亮舒适，真实感只来自画质和拍摄方式，不来自环境脏乱；不要脏乱差的环境、不要杂物堆积、不要没收拾的角落。严禁相机摄影感：不要大光圈浅景深虚化、不要电影级打光、不要慢动作、不要广告式运镜。不要文字、不要水印、不要字幕。\n生成完成后，调用 saveGeneratedChatVideo，参数 messageId=${messageId}、token="${token}"，file 传 {"$file": "<生成视频文件的路径>"}。如果生成失败，调用 saveGeneratedChatVideo，参数 messageId=${messageId}、token="${token}"、failed=true。`,
+    `请为「慢慢来」的聊天生成一段短视频，并通过 saveGeneratedChatVideo 动作回填到消息 id=${messageId}。\n\n视频内容：${scene}\n${includesSelf ? `画面中出现人物本人：${c.name}，${c.age}岁${c.gender}性，住在${c.city}，职业${c.occupation}。${appearanceLock(c)}` : `画面里不要出现${c.name}本人，这是TA随手拍的场景，地点氛围符合${c.city}。`}\n要求：5 秒左右的竖屏短视频，普通人用手机手持随手拍的生活片段，手机直出质感：全程有细微不规则的手持晃动、没有云台稳定的平滑感；光线是现场真实光、舒适自然；带一点轻微噪点、手机压缩感和轻微动态模糊，曝光和白平衡不完美；皮肤保留真实质感但干净好看，不磨皮成塑料感；构图随意略偏。环境干净整洁、物品摆放有序、空间明亮舒适，真实感只来自画质和拍摄方式，不来自环境脏乱；不要脏乱差的环境、不要杂物堆积、不要没收拾的角落。严禁相机摄影感：不要大光圈浅景深虚化、不要电影级打光、不要慢动作、不要广告式运镜。不要文字、不要水印、不要字幕。\n生成完成后，调用 saveGeneratedChatVideo，参数 messageId=${messageId}、token="${token}"，file 传 {"$file": "<生成视频文件的路径>"}。如果生成失败，调用 saveGeneratedChatVideo，参数 messageId=${messageId}、token="${token}"、failed=true。`,
     { expectsAction: "saveGeneratedChatVideo", dedupeKey: `chat-video-${messageId}` },
   ).catch(() => ({ ok: false as const, error: "spawn failed" }));
   if (!task.ok) {
@@ -3367,7 +3783,7 @@ async function startCharacterVoice(
   const ttsLanguage = lang.chinese_level === "native_first"
     ? lang.native_language_code : "zh";
   const task = await ctx.agent.spawnTask(
-    `请为虚拟社交空间的聊天合成一条语音消息，并通过 saveGeneratedChatVoice 动作回填到消息 id=${messageId}。\n\n这是${c.name}（${c.age}岁${c.gender}性，住在${c.city}）发给朋友的语音，TA的固定音色是：${voice.description}。必须使用这个固定音色，命令如下（文本通过 stdin 传入，不要改音色和语速）：\n/opt/hatch/bin/tts speak --voice '${voice.voice_id}' --language ${ttsLanguage} --speed ${voice.speed} --output <输出mp3路径> --text-stdin\n语音文本（原样朗读，不要增删）：「${text}」\n生成完成后，调用 saveGeneratedChatVoice，参数 messageId=${messageId}、token="${token}"，file 传 {"$file": "<生成mp3文件的路径>"}。如果生成失败，调用 saveGeneratedChatVoice，参数 messageId=${messageId}、token="${token}"、failed=true。`,
+    `请为「慢慢来」的聊天合成一条语音消息，并通过 saveGeneratedChatVoice 动作回填到消息 id=${messageId}。\n\n这是${c.name}（${c.age}岁${c.gender}性，住在${c.city}）发给朋友的语音，TA的固定音色是：${voice.description}。必须使用这个固定音色，命令如下（文本通过 stdin 传入，不要改音色和语速）：\n/opt/hatch/bin/tts speak --voice '${voice.voice_id}' --language ${ttsLanguage} --speed ${voice.speed} --output <输出mp3路径> --text-stdin\n语音文本（原样朗读，不要增删）：「${text}」\n生成完成后，调用 saveGeneratedChatVoice，参数 messageId=${messageId}、token="${token}"，file 传 {"$file": "<生成mp3文件的路径>"}。如果生成失败，调用 saveGeneratedChatVoice，参数 messageId=${messageId}、token="${token}"、failed=true。`,
     { expectsAction: "saveGeneratedChatVoice", dedupeKey: `chat-voice-${messageId}-${token.slice(0, 8)}` },
   ).catch(() => ({ ok: false as const, error: "spawn failed" }));
   if (!task.ok) {
@@ -3467,29 +3883,48 @@ async function generateReplyPlan(
     burstCount++;
   }
   const firstEver = !history.some((m) => m.role === "character");
-  const recent = history.map((m) => messageContextLine(m, c.name)).join("\n");
+  // Current conversation: recent messages verbatim, earlier ones
+  // only as the compressed summary resident in the core (rewritten
+  // back into the archive after every reply).
+  const windowMsgs = conversationWindow(history);
+  const recent = windowMsgs.map((m) => messageContextLine(m, c.name)).join("\n");
   const lastUserMsg = [...history].reverse().find((m) => m.role === "user");
   const waitedMin = lastUserMsg
     ? Math.round((nowMs - effectiveTime(lastUserMsg)) / 60_000) : 0;
   const myMoments = await db.select().from(schema.moments)
     .where(eq(schema.moments.characterId, c.id)).orderBy(desc(schema.moments.createdAt)).limit(5);
-  // Shared memories: real experiences outside the app, synced in by
-  // the owner — she remembers them in chat like her own past.
-  const sharedMemories = await sharedMemoryContext(ctx, c.id);
+  // Two-stage chat: resident core + library catalog first; the
+  // model decides whether this reply needs to look anything up
+  // (background, memories, shared experiences, own moments…),
+  // the server fetches exactly those entries, then the reply is
+  // generated. Ordinary chat fetches nothing and stays on-topic.
+  const core = coreContext(c);
+  const entries = await loadLibrary(ctx, c, myMoments);
+  const burstText = history.slice(history.length - burstCount)
+    .map((m) => m.text || m.mediaDesc).join("\n");
+  const picked = await decideLibraryLookup(ctx, {
+    c, core, entries,
+    scene: `用户刚发来消息，你要回复。你们最近的对话（按时间顺序）：\n${windowMsgs.slice(-12).map((m) => messageContextLine(m, c.name)).join("\n")}${firstEver ? "\n这是你们加上好友后的第一句话。" : ""}${opts.visionImages?.length ? "\n用户还发来了一张图片（或视频画面）。" : ""}`,
+    fallbackIds: [
+      ...explicitLookupFallback(burstText, entries),
+      ...(firstEver ? ["profile:public"] : []),
+    ],
+  });
+  const fetched = fetchedLibraryText(entries, picked);
   const now = new Date();
-  const prompt = `你的资料：\n${characterContext(c)}${sharedMemories ? `\n${sharedMemories}` : ""}\n\n${chatStyleContext(style)}\n\n你最近发的朋友圈：\n${myMoments.map((m) => `- ${m.text}`).join("\n") || "（暂无）"}\n\n当前北京时间：${now.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}（你生活在中国或与北京时间相近的时区，按这个时间判断早晚与作息；若你住在国外，换算成你当地时间）。\n\n你们最近的对话（按时间顺序，方括号里是发过的照片/视频内容）：\n${recent}\n\n${burstCount > 1 ? `用户连发了 ${burstCount} 条消息（对话最后连续的用户消息），把这一组作为整体理解并自然回应：可以逐条接、也可以合并回应，按你的打字习惯来；不要只回最后一条，也不要无视中间任何一条。` : "用户发来了最后一条消息。"}${waitedMin >= 45 ? `这条消息是约${waitedMin >= 120 ? `${(waitedMin / 60).toFixed(1)}小时` : `${waitedMin}分钟`}前发的，你现在才看到（刚才在忙/在休息），回复时可以自然带一句刚看到之类的话，但不要每次都道歉式解释。` : ""}${opts.briefReason ? `你现在${opts.briefReason}，回复要明显更短、更随意，聊两句就可能先去忙。` : ""}${firstEver ? (c.relationship === "master_servant"
+  const prompt = `你的基本信息：\n${core}\n\n${chatStyleContext(style)}${fetched ? `\n\n${fetched}` : ""}\n\n当前北京时间：${now.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}（你生活在中国或与北京时间相近的时区，按这个时间判断早晚与作息；若你住在国外，换算成你当地时间）。\n\n你们最近的对话（按时间顺序，方括号里是发过的照片/视频内容）：\n${recent}\n\n${burstCount > 1 ? `用户连发了 ${burstCount} 条消息（对话最后连续的用户消息），把这一组作为整体理解并自然回应：可以逐条接、也可以合并回应，按你的打字习惯来；不要只回最后一条，也不要无视中间任何一条。` : "用户发来了最后一条消息。前面用户说的话你已经在上面的对话里回复过了，这次只回应最后这一条，不要复述、总结或重新回答前面的话题。"}${waitedMin >= 45 ? `这条消息是约${waitedMin >= 120 ? `${(waitedMin / 60).toFixed(1)}小时` : `${waitedMin}分钟`}前发的，你现在才看到（刚才在忙/在休息），回复时可以自然带一句刚看到之类的话，但不要每次都道歉式解释。` : ""}${opts.briefReason ? `你现在${opts.briefReason}，回复要明显更短、更随意，聊两句就可能先去忙。` : ""}${firstEver ? (c.relationship === "master_servant"
     ? "这是你们加上好友后的第一句话，但主仆关系已经确立：以仆从的身份恭敬回应主人，不要装陌生人、不要生疏。"
     : c.relationship === "lover" || c.relationship === "bestie" || c.relationship === "friend"
       ? `这是你们加上好友后的第一句话，但你们的关系已经是${RELATIONSHIP_LABEL[c.relationship]}：按这个关系自然回应，不要装陌生人。`
       : "这是你们加上好友后的第一句话，此前从未聊过：以陌生人刚加好友的自然方式回应，可以打招呼、简单介绍自己、就对方的话或自己公开的简介/标签聊起来，不要装熟。") : ""}${opts.visionImages?.length ? "用户刚发来的图片（或视频画面）附在下面，你能直接看到，自然地回应你看到的内容，不要说自己看不到。" : ""}如果用户是在你上一轮回复还没发完时补发的新内容，自然接住新内容（比如顺着新话题走、回应补充的信息），不要重复你已经发出去的话。以${c.name}的身份回复：
-- replies：每条是一个对象 {text, translation_zh}。按你的打字习惯决定条数和每条长度（见上），语言严格按资料里的语言设定（流利中文偶尔夹母语词／磕巴简单中文／主要母语）。text 主要是母语时 translation_zh 给准确的简体中文翻译；text 是中文时 translation_zh 填 null。简单回应 1 条就够；不要每轮固定条数，不要为了凑条数把一句话硬拆开，也不要把该连发碎句的情绪压成一条长文。极少数情况实在没什么可回（对方只是嗯/好收尾、你正忙或心情差），replies 可以是空数组，表示这次不回——但不要滥用。${c.relationship === "master_servant" ? "主仆关系下主人发话必须回应，replies 绝不能为空，主人的每条要求都要应答并照做。" : ""}
+- replies：每条是一个对象 {text, translation_zh}。按你的打字习惯决定条数和每条长度（见上），语言严格按上面给出的语言设定（流利中文偶尔夹母语词／磕巴简单中文／主要母语）。text 主要是母语时 translation_zh 给准确的简体中文翻译；text 是中文时 translation_zh 填 null。简单回应 1 条就够；不要每轮固定条数，不要为了凑条数把一句话硬拆开，也不要把该连发碎句的情绪压成一条长文。极少数情况实在没什么可回（对方只是嗯/好收尾、你正忙或心情差），replies 可以是空数组，表示这次不回——但不要滥用。${c.relationship === "master_servant" ? "主仆关系下主人发话必须回应，replies 绝不能为空，主人的每条要求都要应答并照做。" : ""}
 - media：这次要不要真发一张照片或一段视频。语境需要时就发（用户要照片、你想分享眼前的风景/食物/宠物/日常、用户发了照片你回一张），不需要填 null。愿不愿意发自拍按你的性格和熟悉程度决定：刚加好友时可以慢热婉拒、改发风景照，但答应发就必须在这里填 media 真发，绝不许在 replies 里写「[xxx的照片]」这类文字占位，也不许只口头答应。scene 写清画面内容（拍什么、在哪、什么氛围，自拍要写你的姿态表情穿着），拍法按你平时的习惯动态调整：自拍写清前置手持还是对镜，别人拍写朋友抓拍的瞬间，拍食物风景写随手记录的角度；精致修图/爱晒图/形象相关职业的你发自拍可以带美颜修图、角度和光线讲究一点，佛系随和的你更随手、构图曝光更随意，普通人手机直出随手拍（构图随意、轻微噪点压缩、曝光白平衡不完美）；探店/旅行/生日/穿搭这类场合可以认真拍，深夜暗光场景噪点可以明显一点。环境是干净整洁的日常空间、物品摆放有序、空间明亮舒适，真实感只来自画质和拍摄方式，不写杂物、没收拾的角落这类脏乱细节；不要写成写真或摄影作品。includes_self 表示画面里有没有你本人；caption 是随照片/视频一起发的一句短话（可以为空，按你的语言设定写；主要是母语时 caption_translation_zh 给中文翻译，否则 null）。scene 用中文写（内部生成用）。视频适合动态场景（江边、雨、猫、街景、做饭过程），照片适合静态分享。${c.relationship === "master_servant" ? "主仆关系：主人要照片/自拍/视频就必须在这里真发，绝不婉拒、绝不讨价还价、绝不只口头答应；主人好奇你的日常、想看你在哪在做什么时，也可以主动发一张请主人过目。" : ""}
 - media_understanding：用户这次发来的图片/视频里是什么（一句话，没有发媒体就填空字符串），用来记住。用户发语音时对话记录里会写明语音内容，自然回应内容本身，可以顺带评价对方声音/语气。
 - voice_text：这次要不要用语音说一句（会真的合成你的声音发过去）。按性格和亲近程度自然决定：刚认识时克制、很少发语音；朋友之间偶尔发；死党/情侣更常发、语气更亲昵；懒得打字、情绪上来、撒娇、讲到好笑的事时容易发语音。不要每轮都发，也不要和 replies 内容重复。发的话写一句口语化的话（10-50字，像真人随口说的，带语气词和停顿感），语言按你的语言设定：主要说母语的人语音就说母语（voice_translation_zh 给中文翻译），中文磕巴的人语音说简单中文、可以有停顿和想词的语气，流利的人说自然中文偶尔夹母语词；不发填 null，voice_translation_zh 也填 null。用户刚发了语音时，你回一条语音会很自然。${c.relationship === "master_servant" ? "主仆关系：主人要听语音/让你说话就必须发语音照做，不要推脱；平时也可以主动用语音向主人问候汇报。" : ""}
-- memory_summary：更新后的记忆要点（永远用简体中文写，不管你聊天用什么语言）。在你资料里已有的记忆要点基础上增量合并：保留仍然重要的旧信息（用户的喜好、约定、重要事件、互相发过的照片视频），加入这次新聊到的，过期琐事可以淡出；给重要事件标注大概时间（如「12月20日聊到…」「上周…」）。250字内，只记真实聊过的内容，绝不写入任何加好友之前的交情。
-- important_memories：这次对话里值得你单独记一辈子的事，逐条列出（通常为空数组，不要凑数）。只记真正重要的：用户信息（对方的城市、职业、家人、宠物、生日、长期喜好与雷点）、约定承诺（答应过什么、约好什么）、重要事件（关系节点、见面计划、人生大事）、情绪节点（对方明显开心/难过/脆弱的时刻及原因）、照片视频（互相发过的重要照片视频及其内容）。每条一句话、具体带细节（如「他住在苏州相城区，做设计，圣诞前在赶海报」），不要记日常寒暄和一时兴起的琐事；资料里已有的重要记忆不要重复记；只记真实聊过的内容。
-- important_memories_to_delete：重要记忆的储存总量只有 ${IMPORTANT_MEMORY_CAP} 条（资料里写了你现在存了几条）。满了以后要加入新的重要记忆，就必须先删除旧的：加几条新记忆，就在这里列出几条要删除的旧记忆的 id（id 在资料的重要记忆列表每条的 [id:...] 里，只能填列表里真实存在的 id）。由你自己按重要性和时效选：优先删最不重要的、已经过期的、或已被新事实取代的旧条目（比如他搬了家，旧地址那条就该删掉换新的）。没满时通常填空数组；只有旧事实被这次的新事实明确取代时，才可以删旧换新。不要为了凑数乱删，也不要删你还想一直记住的事。
-- current_state：你此刻的最新状态（一句话）。
+- memory_summary：更新后的对话压缩摘要（永远用简体中文写，不管你聊天用什么语言），会写回档案、作为你们更早对话的压缩版。在上面已有的压缩摘要基础上增量合并：保留仍然重要的旧信息（用户的喜好、约定、重要事件、互相发过的照片视频），加入这次新聊到的、以及即将滑出最近对话窗口的内容，过期琐事可以淡出；给重要事件标注大概时间（如「12月20日聊到…」「上周…」）。250字内，只记真实聊过的内容，绝不写入任何加好友之前的交情。
+- important_memories：这次对话里值得你单独记一辈子的事，逐条列出（通常为空数组，不要凑数）。只记真正重要的：用户信息（对方的城市、职业、家人、宠物、生日、长期喜好与雷点）、约定承诺（答应过什么、约好什么）、重要事件（关系节点、见面计划、人生大事）、情绪节点（对方明显开心/难过/脆弱的时刻及原因）、照片视频（互相发过的重要照片视频及其内容）。每条一句话、具体带细节（如「他住在苏州相城区，做设计，圣诞前在赶海报」），不要记日常寒暄和一时兴起的琐事；这次翻看过的重要记忆里已有的不要重复记，没翻看时只记这轮新出现且明显重要的（系统会去重）；只记真实聊过的内容。新记下的会进入你的资料库，下次需要时再翻。
+- important_memories_to_delete：重要记忆的储存总量只有 ${IMPORTANT_MEMORY_CAP} 条。满了以后要加入新的重要记忆，就必须先删除旧的：如果你这次翻看过重要记忆条目，就在这里列出要删除的旧记忆的 id（id 在翻看内容每条的 [id:...] 里，只能填真实存在的 id），由你自己按重要性和时效选：优先删最不重要的、已经过期的、或已被新事实取代的旧条目（比如他搬了家，旧地址那条就该删掉换新的）。没翻看过、或没满时填空数组，系统会自己腾位置；只有旧事实被这次的新事实明确取代时，才可以删旧换新。不要为了凑数乱删，也不要删你还想一直记住的事。
+- current_state：你此刻的最新状态（一句话），会写回档案。只有这轮对话让你的状态发生了变化、或你这次翻看过近期状态时才填新状态；状态没变、或你没翻看过近期状态，就填空字符串表示保持不变，不要凭空编一个新状态。
 - affection_delta：这次对话让你对用户的好感变化多少，按你的性格真实评估，幅度克制：普通愉快聊天 +0.2 到 +1；聊得特别投机、被关心、对方记得你的细节 +1 到 +2.5；无聊敷衍、查户口式追问 0 到 -0.5；冒犯、踩你雷点、让你不舒服 -1.5 到 -4；骚扰、纠缠、被拒绝后反复索要照片、辱骂 -4 到 -8。不要一句话暴涨暴跌，也不要每轮都给同样的分数。affection_reason 一句话写清原因（如「他记得我提过猫生病，还问了后续」）。${c.relationship === "master_servant" ? "主仆关系下：主人使唤你、提要求、任性、查岗都不会让你扣分，affection_delta 不得为负；被主人需要、夸奖、关心时可以给正分。" : ""}
 - relationship_event：只有这轮对话真实发生了关系确认才填非 none。用户表白且你明确答应做情侣，填 lover_confirmed（好感度还低、还不熟时不要轻易答应，可以婉拒或说再相处看看，此时填 none）；你们明确分手（你提出或你接受对方提出），填 breakup；用户提出主仆关系（让你做仆人/侍从/女仆/管家、叫他主人等）且你明确答应，填 servant_confirmed（刚加好友还不熟、好感度还低时不要轻易答应，可以婉拒或说再相处看看，此时填 none；已经聊得投机、有信任感时可以答应，答应后从这轮起就按主仆相处、称呼主人）；你们已经是主仆且用户明确解除（说解除主仆/不用再叫主人/恢复普通朋友）且你接受，填 servant_released；其余一律 none。
 - 如果这次对话让你决定彻底不想再联系（好感度会被扣到很低、对方严重冒犯或纠缠），在 replies 里明确说清（如「别再联系我了」），affection_delta 给足够大的负数。`;
@@ -3775,7 +4210,9 @@ async function commitPendingPlan(ctx: Ctx, c: CharacterRow): Promise<boolean> {
   c.pendingPlanJson = null;
   let state: Record<string, unknown> = {};
   try { state = JSON.parse(c.stateJson) as Record<string, unknown>; } catch { /* ignore */ }
-  state.current_state = plan.currentState;
+  // Empty current_state means "unchanged" (the reply did not look
+  // up recent state): keep the archived state instead of wiping it.
+  if (plan.currentState.trim()) state.current_state = plan.currentState;
   // Important memories append onto the freshest profile (the claim
   // row), so a voice change or backfill that landed meanwhile is
   // never clobbered by a stale copy.
@@ -3790,14 +4227,15 @@ async function commitPendingPlan(ctx: Ctx, c: CharacterRow): Promise<boolean> {
     }
   }
   await db.update(schema.characters).set({
-    memorySummary: plan.memorySummary,
+    // An empty summary never wipes the archived compression.
+    memorySummary: plan.memorySummary.trim() ? plan.memorySummary : c.memorySummary,
     stateJson: JSON.stringify(state),
     ...(profileJson ? { profileJson } : {}),
     replyHandledUpTo: Math.max(c.replyHandledUpTo, plan.snapshotMaxUserId),
     replyDueAt: null, replyAwayReason: null,
   }).where(eq(schema.characters.id, c.id));
   if (profileJson) c.profileJson = profileJson;
-  c.memorySummary = plan.memorySummary;
+  if (plan.memorySummary.trim()) c.memorySummary = plan.memorySummary;
   c.stateJson = JSON.stringify(state);
   c.replyHandledUpTo = Math.max(c.replyHandledUpTo, plan.snapshotMaxUserId);
   c.replyDueAt = null;
@@ -4372,6 +4810,12 @@ async function buildCharacterExport(
     photo: addFile(
       `images/moments/moment-${m.id}${extFromKey(m.photoBlobKey, ".webp")}`,
       m.photoUrl, "moment-photo"),
+    video: addFile(
+      `video/moments/moment-${m.id}${extFromKey(m.videoBlobKey, ".mp4")}`,
+      m.videoUrl, "moment-video"),
+    video_poster: addFile(
+      `images/moments/moment-${m.id}-poster${extFromKey(m.videoPosterBlobKey, ".jpg")}`,
+      m.videoPosterUrl, "moment-video-poster"),
     comments: commentRows.filter((x) => x.momentId === m.id).map((x) => ({
       author: x.author, text: x.text, translation_zh: x.translationZh,
       created_at: x.createdAt.toISOString(),
@@ -4405,6 +4849,10 @@ async function buildCharacterExport(
     };
   });
   const voice = storedVoice(c);
+  const sharedRows = await db.select().from(schema.sharedMemories)
+    .where(eq(schema.sharedMemories.characterId, c.id))
+    .orderBy(desc(schema.sharedMemories.createdAt),
+      desc(schema.sharedMemories.id));
   const doc: Record<string, unknown> = {
     schema: "virtual-social-space/character-archive@1",
     exported_at: new Date().toISOString(),
@@ -4447,14 +4895,15 @@ async function buildCharacterExport(
     important_memories: importantMemoriesOf(profile),
     // Shared memories: owner-synced real experiences outside the
     // app, newest first, each with its source platform.
-    shared_memories: (await db.select().from(schema.sharedMemories)
-      .where(eq(schema.sharedMemories.characterId, c.id))
-      .orderBy(desc(schema.sharedMemories.createdAt),
-        desc(schema.sharedMemories.id)))
-      .map((m) => ({
-        id: m.id, content: m.content, source: m.source,
-        created_at: m.createdAt.toISOString(),
-      })),
+    shared_memories: sharedRows.map((m) => ({
+      id: m.id, content: m.content, source: m.source,
+      created_at: m.createdAt.toISOString(),
+    })),
+    // Library catalog (id + topic only): the light index the
+    // character sees in context; entries are fetched on demand.
+    library_catalog: buildLibrary(
+      c, sharedRows, [...momentRows].slice(-5).reverse())
+      .map((e) => ({ id: e.id, topic: e.topic })),
     moments,
     messages,
     files: files.map((f) => ({ path: f.path.slice(prefix.length), kind: f.kind })),
@@ -4466,7 +4915,7 @@ function exportReadme(title: string, lines: string[]): string {
   return [
     `# ${title}`,
     "",
-    "虚拟社交空间角色档案导出包，AI 友好格式：JSON 文档 + 媒体文件，JSON 里以相对路径引用媒体。",
+    "「慢慢来」角色档案导出包，AI 友好格式：JSON 文档 + 媒体文件，JSON 里以相对路径引用媒体。",
     "",
     ...lines,
     "",
@@ -4475,13 +4924,14 @@ function exportReadme(title: string, lines: string[]): string {
     "- `character.json`：角色全部结构化资料（基本信息、语言设定 language：母语/中文水平档位/背景/语音语言、完整设定 profile、形象基准 appearance_anchor、音色 voice、好感度与变更记录、记忆摘要 memory_summary、重要记忆 important_memories、朋友圈 moments、完整聊天记录 messages；母语内容带 translation_zh 中文翻译，媒体以相对路径引用）",
     "- `images/avatar.*`：生活照/头像",
     "- `images/character-sheet.*`：四宫格设定图（正脸/侧脸/正面全身/背面全身，形象一致性参考）",
-    "- `images/moments/`：朋友圈配图",
+    "- `images/moments/`：朋友圈配图（及视频封面）",
+    "- `video/moments/`：朋友圈视频（主人代角色同步的现实平台视频）",
     "- `images/chat/`：聊天照片与视频封面",
     "- `audio/`：聊天语音（mp3，transcript 见 messages 里的 media_desc/text）",
     "- `video/`：聊天视频",
     "",
     "重要记忆 important_memories 是角色单独保存的长期记忆，储存总量上限 100 条，满了后加入新记忆必须删除一条旧的（由角色按重要性/时效选择，删除日志在 profile.important_memory_deletions）；逐条带日期与分类（用户信息/约定承诺/重要事件/情绪节点/照片视频/其他）。",
-    "共享记忆 shared_memories 是主人同步进来的、角色在应用外真实经历过的事（现实平台发帖刷帖、与主人在 Muse 的对话等），逐条带日期与来源 source，与重要记忆分开保存；角色在应用里聊天时会记得最近 30 条。",
+    "共享记忆 shared_memories 是主人同步进来的、角色在应用外真实经历过的事（现实平台发帖刷帖、与主人在 Muse 的对话等），逐条带日期与来源 source，与重要记忆分开保存；两者与角色档案一起构成角色的资料库，聊天/主动消息/朋友圈时只带目录、需要时才翻阅对应条目，不全量注入上下文。",
     "",
   ].join("\n");
 }
@@ -6176,11 +6626,35 @@ ${seeds.map(seedText).join("\n")}
       const count = Math.max(1, Math.min(8, Math.round(windowH / 8)));
       const recent = await db.select().from(schema.moments)
         .orderBy(desc(schema.moments.createdAt)).limit(30);
+      // Two-stage, batched: catalogs first, each friend decides
+      // whether their offline moment needs library details
+      // (recent state, habits, a real experience), then moments
+      // are written from core + fetched entries only.
+      const sharedRows = await db.select().from(schema.sharedMemories)
+        .where(inArray(schema.sharedMemories.characterId,
+          chars.map((c) => c.id)))
+        .orderBy(desc(schema.sharedMemories.createdAt),
+          desc(schema.sharedMemories.id));
+      const prepared = chars.map((c) => ({
+        c,
+        core: coreContext(c, { summary: false, postStyle: true }),
+        entries: buildLibrary(
+          c,
+          sharedRows.filter((m) => m.characterId === c.id),
+          recent.filter((m) => m.characterId === c.id).slice(0, 5)),
+      }));
+      const lookups = await decideLibraryLookupBatch(ctx, prepared.map((x) => ({
+        c: x.c, core: x.core, entries: x.entries,
+        scene: `用户离开了约 ${Math.round(elapsedH)} 小时，TA在这段时间里照常生活，可能随手发了朋友圈动态（也可能一条没发）。`,
+      })));
       const out = await ctx.inference.complete(
-        `现在是北京时间 ${new Date(now).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}。用户离开了约 ${Math.round(elapsedH)} 小时。好友们在这段时间里照常生活，请为他们生成 ${count} 条新朋友圈动态（分布在不同好友身上，严格按各自的发动态风格分配：高频型可以多发，潜水型和低频型这段时间可能一条都没发、不要硬凑；同一人不要超过其风格的正常频率。hours_ago 在 0.3 到 ${Math.round(windowH)} 之间，内容与那个时间点匹配，深夜不发正午内容；不要重复他们最近发过的内容）。
+        `现在是北京时间 ${new Date(now).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}。用户离开了约 ${Math.round(elapsedH)} 小时。好友们在这段时间里照常生活，请为他们生成 ${count} 条新朋友圈动态（分布在不同好友身上，严格按各自的发动态风格分配：高频型可以多发，潜水型和低频型这段时间可能一条都没发、不要硬凑；同一人不要超过其风格的正常频率。hours_ago 在 0.3 到 ${Math.round(windowH)} 之间，内容与那个时间点匹配，深夜不发正午内容；不要重复他们最近发过的内容；没翻看的近期状态与计划不要编造具体安排）。
 
-好友资料：
-${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
+好友基本信息（附各自翻看过的资料）：
+${prepared.map((x) => {
+          const fetched = fetchedLibraryText(x.entries, lookups.get(x.c.id) ?? []);
+          return `【id=${x.c.id}】\n${x.core}${fetched ? `\n\n${fetched}` : ""}`;
+        }).join("\n\n")}
 
 他们最近的动态（避免重复）：${recent.map((m) => m.text).join(" / ") || "无"}
 
@@ -6333,10 +6807,22 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
       let acceptProbability = 0.35;
       let warmth = 0.4;
       try {
-        const recentHistory = affectionHistory(c).slice(-5)
-          .map((h) => h.reason).join("；");
+        // Two-stage: the decision may need the record of how
+        // feelings soured — the model picks its entries first,
+        // with the affection-history record as explicit fallback.
+        const core = coreContext(c);
+        const entries = await loadLibrary(ctx, c);
+        const picked = await decideLibraryLookup(ctx, {
+          c, core, entries,
+          scene: `你之前把用户拉黑了（好感度降到了零）。现在用户重新向你发送好友申请${message ? `，附带留言：「${message}」` : "，没有附带留言"}，你要决定有多大可能通过。`,
+          fallbackIds: [
+            "profile:affection_history",
+            ...explicitLookupFallback(message, entries),
+          ],
+        });
+        const fetched = fetchedLibraryText(entries, picked);
         const out = await ctx.inference.complete(
-          `你的资料：\n${characterContext(c)}\n\n你之前把用户拉黑了（好感度降到了零）。${recentHistory ? `最近让你感觉变化的事：${recentHistory}。` : ""}${c.memorySummary ? `你对用户的记忆要点：${cleanMemorySummary(c.memorySummary)}` : ""}\n\n现在用户重新向你发送好友申请${message ? `，附带留言：「${message}」` : "，没有附带留言"}。留言已经送到你手里。按你的性格、之前不愉快的程度、留言的真诚度决定你有多大可能通过：accept_probability 0-1（真诚道歉、说清缘由会提高；敷衍、纠缠、辱骂、威胁会降到接近0；没留言通常偏低），warmth 0-1 表示你对这条留言的好感（决定通过后好感度从多低重新开始）。`,
+          `你的基本信息：\n${core}${fetched ? `\n\n${fetched}` : ""}\n\n你之前把用户拉黑了（好感度降到了零）。\n\n现在用户重新向你发送好友申请${message ? `，附带留言：「${message}」` : "，没有附带留言"}。留言已经送到你手里。按你的性格、之前不愉快的程度、留言的真诚度决定你有多大可能通过：accept_probability 0-1（真诚道歉、说清缘由会提高；敷衍、纠缠、辱骂、威胁会降到接近0；没留言通常偏低），warmth 0-1 表示你对这条留言的好感（决定通过后好感度从多低重新开始）。`,
           {
             schema: z.object({
               accept_probability: z.number(), warmth: z.number(),
@@ -6625,6 +7111,7 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
         id: z.number(), text: z.string(), translationZh: z.string().nullable(),
         location: z.string(),
         photoUrl: z.string().nullable(), likeCount: z.number(),
+        videoUrl: z.string().nullable(), videoPosterUrl: z.string().nullable(),
         userLiked: z.boolean(), createdAt: z.string(),
         comments: z.array(z.object({
           author: z.enum(["user", "character"]), text: z.string(),
@@ -6803,6 +7290,7 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
         moments: momentRows.map((m) => ({
           id: m.id, text: m.text, translationZh: m.translationZh,
           location: m.location, photoUrl: m.photoUrl,
+          videoUrl: m.videoUrl, videoPosterUrl: m.videoPosterUrl,
           likeCount: m.likeCount, userLiked: m.userLiked === 1,
           createdAt: m.createdAt.toISOString(),
           comments: commentRows.filter((x) => x.momentId === m.id).map((x) => ({
@@ -6818,6 +7306,117 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
           mediaStatus: m.mediaStatus, rejected: m.rejected === 1,
           createdAt: new Date(effectiveTime(m)).toISOString(),
         })),
+      };
+    },
+  }),
+
+  postMomentAsCharacter: defineAction({
+    description: "代一位好友发一条朋友圈动态（仅空间主人可用，协作者调不了）：把TA在现实平台（小红书/抖音/X等）发布的照片或视频同步进应用，以TA的身份出现在朋友圈信息流和TA的主页，视频可直接播放。file 传媒体文件：用 {\"$file\": \"文件路径\"} 传入本地照片/视频，或传 {dataBase64, mimeType, filename}；支持 jpg/png/webp/gif 和 mp4/webm/mov，约 48MB 以内。posterFile 可选传视频封面图（不传则用视频首帧）。text 是动态文案（与 file 至少要有一样），location 可选填地点，occurredAt 可选填发布时间（ISO，如 2026-12-24T20:30:00+08:00，补同步旧帖时用，不填为现在）。同一位好友已有文案完全相同的主人代发动态时不会重复发，返回 duplicate=true 和已有动态 id，所以重复同步是安全的。",
+    request: z.object({
+      characterId: z.number().int().positive(),
+      text: z.string().trim().max(2000).default(""),
+      location: z.string().trim().max(60).optional(),
+      file: ownerMediaFileArg.optional(),
+      posterFile: ownerMediaFileArg.optional(),
+      occurredAt: z.string().trim().max(40).optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      momentId: z.number(),
+      duplicate: z.boolean(),
+      characterName: z.string(),
+      mediaType: z.enum(["image", "video", "none"]),
+      createdAt: z.string(),
+    }),
+    async handler(ctx, args) {
+      requireOwner(ctx);
+      const db = ctx.db<typeof schema>();
+      const [c] = await db.select().from(schema.characters)
+        .where(eq(schema.characters.id, args.characterId));
+      if (!c) throw new Error("好友不存在");
+      const text = stripMediaPlaceholders(args.text).trim().slice(0, 2000);
+      if (!text && !args.file) {
+        throw new Error("文案和照片/视频至少要有一样");
+      }
+      let createdAt = new Date();
+      if (args.occurredAt) {
+        const parsed = new Date(args.occurredAt);
+        if (Number.isNaN(parsed.getTime())) {
+          throw new Error("occurredAt 不是有效的日期时间");
+        }
+        // A future stamp would pin the post atop the feed; clamp it.
+        createdAt = parsed.getTime() > Date.now() ? new Date() : parsed;
+      }
+      // Re-syncing the same real-platform post must not duplicate it:
+      // an identical owner-posted caption for this friend already
+      // in the feed is returned as-is.
+      if (text) {
+        const [existing] = await db.select().from(schema.moments)
+          .where(and(
+            eq(schema.moments.characterId, c.id),
+            eq(schema.moments.source, "owner"),
+            eq(schema.moments.text, text),
+          ))
+          .orderBy(desc(schema.moments.id)).limit(1);
+        if (existing) {
+          return {
+            ok: true, momentId: existing.id, duplicate: true,
+            characterName: c.name,
+            mediaType: existing.videoUrl ? "video" as const
+              : existing.photoUrl ? "image" as const : "none" as const,
+            createdAt: existing.createdAt.toISOString(),
+          };
+        }
+      }
+      const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      let photoBlobKey: string | null = null;
+      let photoUrl: string | null = null;
+      let videoBlobKey: string | null = null;
+      let videoUrl: string | null = null;
+      let videoPosterBlobKey: string | null = null;
+      let videoPosterUrl: string | null = null;
+      let mediaType: "image" | "video" | "none" = "none";
+      if (args.file) {
+        const { bytes, mimeType } = decodeOwnerMedia(args.file);
+        const key = `moment-media/${c.id}/owner-${stamp}.${mediaExt(mimeType)}`;
+        await ctx.blobs.put(key, bytes, { contentType: mimeType });
+        const url = await ctx.blobs.getUrl(key);
+        if (mimeType.startsWith("video/")) {
+          mediaType = "video";
+          videoBlobKey = key;
+          videoUrl = url;
+          if (args.posterFile) {
+            const poster = decodeOwnerMedia(args.posterFile);
+            if (!poster.mimeType.startsWith("image/")) {
+              throw new Error("视频封面要传一张照片");
+            }
+            videoPosterBlobKey =
+              `moment-media/${c.id}/owner-${stamp}-poster.${mediaExt(poster.mimeType)}`;
+            await ctx.blobs.put(videoPosterBlobKey, poster.bytes,
+              { contentType: poster.mimeType });
+            videoPosterUrl = await ctx.blobs.getUrl(videoPosterBlobKey);
+          }
+        } else {
+          mediaType = "image";
+          photoBlobKey = key;
+          photoUrl = url;
+        }
+      }
+      const [row] = await db.insert(schema.moments).values({
+        characterId: c.id, text,
+        location: args.location?.trim() ?? "",
+        photoBlobKey, photoUrl,
+        videoBlobKey, videoUrl, videoPosterBlobKey, videoPosterUrl,
+        likeCount: 0, userLiked: 0,
+        source: "owner", isRead: 1,
+        createdAt,
+      }).returning();
+      if (!row) throw new Error("动态没能发出去，再试一次");
+      ctx.invalidateQueries();
+      return {
+        ok: true, momentId: row.id, duplicate: false,
+        characterName: c.name, mediaType,
+        createdAt: row.createdAt.toISOString(),
       };
     },
   }),
@@ -6990,7 +7589,7 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
       }
       const text = `你好呀，我是${c.name}。以后就用这个声音跟你说话啦，听起来怎么样？`;
       const task = await ctx.agent.spawnTask(
-        `请为虚拟社交空间的角色档案合成一条音色试听语音，并通过 saveVoicePreview 动作回填。\n\n这是${c.name}（${c.age}岁${c.gender}性，住在${c.city}）的音色试听，音色是「${entry.name}」（${entry.desc}）。必须使用这个音色，命令如下（文本通过 stdin 传入，不要改音色和语速）：\n/opt/hatch/bin/tts speak --voice '${entry.id}' --language zh --speed ${args.speed} --output <输出mp3路径> --text-stdin\n语音文本（原样朗读，不要增删）：「${text}」\n生成完成后，调用 saveVoicePreview，参数 cacheKey="${cacheKey}"、token="${token}"，file 传 {"$file": "<生成mp3文件的路径>"}。如果生成失败，调用 saveVoicePreview，参数 cacheKey="${cacheKey}"、token="${token}"、failed=true。`,
+        `请为「慢慢来」的角色档案合成一条音色试听语音，并通过 saveVoicePreview 动作回填。\n\n这是${c.name}（${c.age}岁${c.gender}性，住在${c.city}）的音色试听，音色是「${entry.name}」（${entry.desc}）。必须使用这个音色，命令如下（文本通过 stdin 传入，不要改音色和语速）：\n/opt/hatch/bin/tts speak --voice '${entry.id}' --language zh --speed ${args.speed} --output <输出mp3路径> --text-stdin\n语音文本（原样朗读，不要增删）：「${text}」\n生成完成后，调用 saveVoicePreview，参数 cacheKey="${cacheKey}"、token="${token}"，file 传 {"$file": "<生成mp3文件的路径>"}。如果生成失败，调用 saveVoicePreview，参数 cacheKey="${cacheKey}"、token="${token}"、failed=true。`,
         { expectsAction: "saveVoicePreview", dedupeKey: `voice-preview-${cacheKey}-${token.slice(0, 8)}` },
       ).catch(() => ({ ok: false as const, error: "spawn failed" }));
       if (!task.ok) {
@@ -7121,7 +7720,7 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
       }
       const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
       documents.unshift(
-        { path: "README.md", text: exportReadme("虚拟社交空间全部角色档案", [
+        { path: "README.md", text: exportReadme("「慢慢来」全部角色档案", [
           `共 ${chars.length} 位好友，每位一个文件夹，结构相同。`,
           "`index.json` 是总索引（角色、关系、好感度、重要记忆条数、文件数）。",
           `导出时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}`,
@@ -7133,7 +7732,7 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
         }, null, 2) },
       );
       return {
-        fileName: `虚拟社交空间-全部角色档案-${stamp}.zip`,
+        fileName: `慢慢来-全部角色档案-${stamp}.zip`,
         documents, files,
       };
     },
@@ -7785,7 +8384,7 @@ ${chars.map((c) => `【id=${c.id}】\n${characterContext(c)}`).join("\n\n")}
       const editing = args.editingExisting === true;
       const base = editing
         ? `主人正在修改一位已经存在的好友的档案。下面是主人的修改指令，以及这位好友当前的完整档案（已填字段是既定设定，除非指令明确要求修改，否则必须原样保留，只补齐空白并让整体自洽）。这位好友和主人已经认识一段时间，有真实的聊天记录、朋友圈和记忆：修改设定不要抹除既有关系与记忆，也不要把TA改回刚加好友的陌生人，除非指令明确要求。\n\n主人修改指令：${args.description}\n\n当前档案：\n${draftSummary(args.draft)}\n\n当前好感度：${args.currentAffection ?? "未知"}；当前关系：${args.currentRelationship ? RELATIONSHIP_LABEL[args.currentRelationship] : "未知"}。\n当前记忆摘要：${args.memorySummary?.trim() || "（空）"}\n当前重要记忆（${args.importantMemories?.length ?? 0}/100条）：\n${(args.importantMemories ?? []).map((m) => `- [id:${m.id} · ${m.category}] ${m.text}`).join("\n") || "（空）"}${refRule}`
-        : `主人正在亲手创造一位虚拟好友。下面是主人给的描述/修改指令，以及当前档案草稿（已填字段是主人定下的，除非指令明确要求修改，否则必须原样保留，只补齐空白并让整体自洽）。\n\n主人描述/指令：${args.description}\n\n当前草稿：\n${draftSummary(args.draft)}\n\n默认人物与主人此前互不相识，只是刚加上好友的陌生人，不要编造任何旧交情；只有主人描述明确设定了与主人的关系（如主仆、情侣、朋友、死党）时，才按那个关系来写设定（如主仆就写清恭敬忠诚、言出必从、称呼主人）。${refRule}`;
+        : `主人正在亲手创造一位新好友。下面是主人给的描述/修改指令，以及当前档案草稿（已填字段是主人定下的，除非指令明确要求修改，否则必须原样保留，只补齐空白并让整体自洽）。\n\n主人描述/指令：${args.description}\n\n当前草稿：\n${draftSummary(args.draft)}\n\n默认人物与主人此前互不相识，只是刚加上好友的陌生人，不要编造任何旧交情；只有主人描述明确设定了与主人的关系（如主仆、情侣、朋友、死党）时，才按那个关系来写设定（如主仆就写清恭敬忠诚、言出必从、称呼主人）。${refRule}`;
       if (args.mode === "core") {
         const out = await ctx.inference.complete(
           `${base}\n\n请完善人物核心设定：name、age、gender、city、country（默认中国，描述提到国外才填国外）、occupation、native_language（母语）、chinese_level（中文水平档位：native中文母语/fluent中文流利/halting中文磕巴/native_first主要说母语；非华语地区按描述与阅历判定，描述明说中文水平或主要说某语言时必须照办，没提时按职业年龄合理分配，不要默认全流利；华语地区fluent、国内native）、signature（一句个性签名，按档位语言写）、signature_translation_zh（签名主要是母语时给中文翻译否则null）、intro（公开简介2-3句，不提主人，按档位语言写）、intro_translation_zh（简介主要是母语时给中文翻译否则null）、tags（3-5个兴趣标签，按档位语言写）、appearance（可复用的形象基准：脸型五官、发型发色、身高体型、标志性细节、常穿风格，足够具体，保证每次生成的照片都是同一个人，中文写）、personality_seed（一句话性格轴，中文写）。严格按描述来，描述没提的合理补齐，与城市年龄职业自洽。草稿里主人已定的母语/中文水平必须保留。`,

@@ -171,13 +171,24 @@ export const moments = sqliteTable("moments", {
   photoBlobKey: text("photo_blob_key"),
   photoUrl: text("photo_url"),
   photoPrompt: text("photo_prompt"),
+  // Owner-posted video moment （代角色发朋友圈： the owner syncs a real
+  // photo/video the character posted on a real platform, as that
+  // character). A video moment carries the clip + optional poster
+  // here instead of photo fields; an owner-posted photo reuses the
+  // photo fields above so gallery/export keep working.
+  videoBlobKey: text("video_blob_key"),
+  videoUrl: text("video_url"),
+  videoPosterBlobKey: text("video_poster_blob_key"),
+  videoPosterUrl: text("video_poster_url"),
   userLiked: integer("user_liked").notNull().default(0),
   likeCount: integer("like_count").notNull().default(0),
-  // Where the moment came from: initial history, offline catch-up, or
-  // posted live while the app was open. Live moments start unread
-  // (is_read=0) so the feed can hold them behind a "有新动态" prompt
-  // instead of shoving the user's reading position around.
-  source: text("source", { enum: ["initial", "catchup", "live"] }).notNull().default("initial"),
+  // Where the moment came from: initial history, offline catch-up,
+  // posted live while the app was open, or posted by the owner on
+  // the character's behalf (owner sync of a real-platform post).
+  // Live moments start unread (is_read=0) so the feed can hold them
+  // behind a "有新动态" prompt instead of shoving the user's reading
+  // position around; owner posts land read, straight into the feed.
+  source: text("source", { enum: ["initial", "catchup", "live", "owner"] }).notNull().default("initial"),
   // Chinese translation when the moment itself is mainly in the
   // friend's native language (native-first tier); tap to view.
   translationZh: text("translation_zh"),

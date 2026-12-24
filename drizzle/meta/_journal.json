@@ -127,6 +127,13 @@
       "when": 1798068105698,
       "tag": "0018_shared_memories",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1798084142026,
+      "tag": "0019_moment_video_owner_post",
+      "breakpoints": true
     }
   ]
 }
